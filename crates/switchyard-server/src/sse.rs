@@ -40,7 +40,11 @@ pub(crate) fn frame_stream(
                 // rather than replacing it with a synthesized error.
                 Err(LlmStreamError::Upstream(value)) => {
                     // Log only the event type; the error message can quote request content.
-                    let event_type = value.get("type").and_then(Value::as_str).unwrap_or("error");
+                    let event_type = value
+                        .get("type")
+                        .and_then(Value::as_str)
+                        .filter(|kind| !kind.contains(['\r', '\n']))
+                        .unwrap_or("error");
                     tracing::warn!(event_type, "stream ended with an in-band error event");
                     failed = true;
                     frame_event(target_format, value.clone(), &redactor).unwrap_or_else(|error| {
@@ -81,16 +85,20 @@ fn frame_event(
     target_format: WireFormat,
     value: Value,
     redactor: &Redactor,
-) -> Result<Event, serde_json::Error> {
-    let data = redactor.json(serde_json::to_string(&value)?);
+) -> Result<Event, String> {
+    let data = redactor.json(serde_json::to_string(&value).map_err(|error| error.to_string())?);
     match target_format {
         WireFormat::OpenAiChat => Ok(Event::default().data(data)),
         WireFormat::AnthropicMessages | WireFormat::OpenAiResponses => {
             let event_type = value
                 .get("type")
                 .and_then(Value::as_str)
-                .unwrap_or("message")
-                .to_string();
+                .unwrap_or("message");
+            if event_type.contains(['\r', '\n']) {
+                return Err(
+                    "SSE event type cannot contain newlines or carriage returns".to_string()
+                );
+            }
             Ok(Event::default().event(event_type).data(data))
         }
         WireFormat::AmazonConverse => unreachable!("Converse does not support SSE streaming"),
@@ -283,6 +291,29 @@ mod tests {
             serde_json::from_str::<Value>(data)?,
             json!({"type": "error", "error": {"type": "api_error", "message": "boom"}})
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn newline_in_event_type_emits_controlled_stream_error_without_panicking() -> TestResult {
+        for format in [WireFormat::AnthropicMessages, WireFormat::OpenAiResponses] {
+            let stream: RawEventStream = Box::pin(stream::iter(vec![
+                Ok(json!({"type": "message_start"})),
+                Ok(json!({"type": "custom\ninjection"})),
+                Ok(json!({"type": "message_stop"})),
+            ]));
+            let response =
+                frame_stream(stream, format, Arc::new(Redactor::default())).into_response();
+            let body =
+                String::from_utf8(to_bytes(response.into_body(), usize::MAX).await?.to_vec())?;
+            assert!(body.contains("event: message_start"), "{body}");
+            assert!(body.contains("event: error"), "{body}");
+            assert!(
+                body.contains("SSE event type cannot contain newlines or carriage returns"),
+                "{body}"
+            );
+            assert!(!body.contains("message_stop"), "{body}");
+        }
         Ok(())
     }
 }
