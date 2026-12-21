@@ -28,12 +28,24 @@ pub(super) enum ScopeKey {
     Session(String),
 }
 
+/// Token identifying one in-flight review reservation within a [`ScopeState`].
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(super) struct ReservationId(u64);
+
 /// Per-scope review ledger.
 #[derive(Default)]
 struct ScopeState {
-    reviews: u32,
+    completed_reviews: u32,
+    active_reservations: HashSet<ReservationId>,
     failed_consults: u32,
     exhaustion_logged: bool,
+}
+
+impl ScopeState {
+    fn reviews_exhausted(&self, max_reviews: u32) -> bool {
+        (self.completed_reviews as usize).saturating_add(self.active_reservations.len())
+            >= max_reviews as usize
+    }
 }
 
 /// Shared mutable gate state; locked briefly, never across an await.
@@ -41,6 +53,7 @@ struct ScopeState {
 struct GateState {
     scopes: HashMap<ScopeKey, ScopeState>,
     stall_fired: HashSet<u64>,
+    next_reservation_id: u64,
 }
 
 /// Per-scope review budget plus the stall checkpoint's per-conversation latch.
@@ -64,8 +77,8 @@ impl ReviewBudget {
         let Some(entry) = state.scopes.get_mut(scope) else {
             return false;
         };
-        let exhausted =
-            entry.reviews >= self.max_reviews || entry.failed_consults >= MAX_FAILED_CONSULTS;
+        let exhausted = entry.reviews_exhausted(self.max_reviews)
+            || entry.failed_consults >= MAX_FAILED_CONSULTS;
         if exhausted && !entry.exhaustion_logged {
             entry.exhaustion_logged = true;
             tracing::info!(
@@ -77,9 +90,10 @@ impl ReviewBudget {
         exhausted
     }
 
-    /// Atomically re-checks exhaustion and reserves one review, so concurrent
-    /// same-scope requests cannot overdraw `max_reviews`.
-    pub(super) fn try_reserve(&self, scope: &ScopeKey) -> bool {
+    /// Atomically re-checks exhaustion and reserves one review ticket, so concurrent
+    /// same-scope requests cannot overdraw `max_reviews` and late completions or
+    /// failures from an evicted generation cannot mutate a reused scope.
+    pub(super) fn try_reserve(&self, scope: &ScopeKey) -> Option<ReservationId> {
         let mut state = self.state.lock();
         if state.scopes.len() >= MAX_TRACKED_SCOPES && !state.scopes.contains_key(scope) {
             let evict = state
@@ -92,21 +106,39 @@ impl ReviewBudget {
             }
         }
         let max_reviews = self.max_reviews;
+        let next_id = state.next_reservation_id;
         let entry = state.scopes.entry(scope.clone()).or_default();
-        if entry.reviews >= max_reviews || entry.failed_consults >= MAX_FAILED_CONSULTS {
-            return false;
+        if entry.reviews_exhausted(max_reviews) || entry.failed_consults >= MAX_FAILED_CONSULTS {
+            return None;
         }
-        entry.reviews += 1;
-        true
+        let ticket = ReservationId(next_id);
+        entry.active_reservations.insert(ticket);
+        state.next_reservation_id = next_id.wrapping_add(1);
+        Some(ticket)
     }
 
-    /// Returns a reserved review after a failed consult and counts the
-    /// failure (fail-open and fail-closed paths alike).
-    pub(super) fn refund_failure(&self, scope: &ScopeKey) {
+    /// Commits an active reservation after an actionable verdict (`APPROVE` or `REDO`).
+    pub(super) fn complete_review(&self, scope: &ScopeKey, ticket: ReservationId) {
         let mut state = self.state.lock();
-        let entry = state.scopes.entry(scope.clone()).or_default();
-        entry.reviews = entry.reviews.saturating_sub(1);
-        entry.failed_consults += 1;
+        if let Some(entry) = state.scopes.get_mut(scope)
+            && entry.active_reservations.remove(&ticket)
+        {
+            entry.completed_reviews = entry.completed_reviews.saturating_add(1);
+        }
+    }
+
+    /// Returns a reserved review after a failed consult and counts the failure
+    /// when `ticket` still belongs to the live `scope` ledger.
+    pub(super) fn refund_failure(&self, scope: &ScopeKey, ticket: ReservationId) -> bool {
+        let mut state = self.state.lock();
+        let Some(entry) = state.scopes.get_mut(scope) else {
+            return false;
+        };
+        if !entry.active_reservations.remove(&ticket) {
+            return false;
+        }
+        entry.failed_consults = entry.failed_consults.saturating_add(1);
+        true
     }
 
     /// Drops a completed session's ledger entry; the instance scope persists.
@@ -187,33 +219,53 @@ mod tests {
     fn reserving_spends_the_budget() {
         let budget = ReviewBudget::new(1);
         assert!(!budget.check_exhausted(&scope()));
-        assert!(budget.try_reserve(&scope()));
+        let ticket = budget.try_reserve(&scope()).expect("reserved");
         assert!(budget.check_exhausted(&scope()));
-        assert!(!budget.try_reserve(&scope()));
+        assert!(budget.try_reserve(&scope()).is_none());
+        budget.complete_review(&scope(), ticket);
+        assert!(budget.check_exhausted(&scope()));
+        assert!(budget.try_reserve(&scope()).is_none());
     }
 
     #[test]
     fn a_refund_reopens_the_budget_until_the_failure_cap() {
         let budget = ReviewBudget::new(1);
         for _ in 0..MAX_FAILED_CONSULTS {
-            assert!(budget.try_reserve(&scope()));
-            budget.refund_failure(&scope());
+            let ticket = budget.try_reserve(&scope()).expect("reserved");
+            assert!(budget.refund_failure(&scope(), ticket));
         }
         // Every review was refunded, so it is the failure cap that is spent.
         assert!(budget.check_exhausted(&scope()));
-        assert!(!budget.try_reserve(&scope()));
+        assert!(budget.try_reserve(&scope()).is_none());
     }
 
     #[test]
     fn eviction_rearms_a_session_scope_but_never_the_instance() {
         let budget = ReviewBudget::new(1);
-        assert!(budget.try_reserve(&scope()));
+        assert!(budget.try_reserve(&scope()).is_some());
         budget.evict_scope(&scope());
-        assert!(budget.try_reserve(&scope()));
+        assert!(budget.try_reserve(&scope()).is_some());
 
-        assert!(budget.try_reserve(&ScopeKey::Instance));
+        assert!(budget.try_reserve(&ScopeKey::Instance).is_some());
         budget.evict_scope(&ScopeKey::Instance);
-        assert!(!budget.try_reserve(&ScopeKey::Instance));
+        assert!(budget.try_reserve(&ScopeKey::Instance).is_none());
+    }
+
+    #[test]
+    fn late_refund_from_evicted_generation_cannot_reopen_reused_scope() {
+        let budget = ReviewBudget::new(1);
+        let stale_ticket = budget
+            .try_reserve(&scope())
+            .expect("first generation reserved");
+        budget.evict_scope(&scope());
+
+        let fresh_ticket = budget.try_reserve(&scope()).expect("reused scope reserved");
+        budget.complete_review(&scope(), fresh_ticket);
+        assert!(budget.check_exhausted(&scope()));
+
+        assert!(!budget.refund_failure(&scope(), stale_ticket));
+        assert!(budget.check_exhausted(&scope()));
+        assert!(budget.try_reserve(&scope()).is_none());
     }
 
     #[test]

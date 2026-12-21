@@ -1484,3 +1484,141 @@ fn new_validation_errors() {
         "not a valid regex",
     );
 }
+
+#[tokio::test]
+async fn late_failed_review_after_finalization_does_not_refund_reused_scope_budget() -> Result<()> {
+    let algorithm = gate(AdvisorGateConfig {
+        max_reviews: 1,
+        fail_open: false,
+        gate_min_tool_results: 0,
+        ..AdvisorGateConfig::default()
+    });
+    let old_entered = Arc::new(tokio::sync::Notify::new());
+    let release_old = Arc::new(tokio::sync::Notify::new());
+    let advisor_calls = Arc::new(AtomicUsize::new(0));
+
+    let make_req = |tag: &str, scope: &str, final_turn: bool| {
+        let mut req = with_bench_header(request(vec![Message::text(Role::User, tag)]), scope);
+        if let Some(meta) = req.metadata.as_mut() {
+            meta.session_id = Some("normalized-shared".to_string());
+            meta.session_final = Some(final_turn);
+        }
+        req
+    };
+
+    let serve_peer = |old_entered: Arc<tokio::sync::Notify>,
+                      release_old: Arc<tokio::sync::Notify>,
+                      advisor_calls: Arc<AtomicUsize>| {
+        move |model: ModelId, request: Request| {
+            let old_entered = Arc::clone(&old_entered);
+            let release_old = Arc::clone(&release_old);
+            let advisor_calls = Arc::clone(&advisor_calls);
+            Box::pin(async move {
+                if model.as_str() == ADVISOR {
+                    advisor_calls.fetch_add(1, Ordering::SeqCst);
+                    let is_old = request.llm_request.messages.iter().any(|m| {
+                        m.text_content("\n")
+                            .unwrap_or_default()
+                            .contains("OLD_PENDING")
+                    });
+                    if is_old {
+                        old_entered.notify_waiters();
+                        release_old.notified().await;
+                        return Err(LlmClientError::UpstreamHttp {
+                            status: http::StatusCode::SERVICE_UNAVAILABLE,
+                            body: r#"{"error":{"message":"old review failed"}}"#.to_string(),
+                            headers: Box::default(),
+                        });
+                    }
+                    return Ok(reply("APPROVE"));
+                }
+                Ok(reply("EXECUTOR_ANSWER"))
+            })
+                as futures::future::BoxFuture<
+                    'static,
+                    std::result::Result<Response, LlmClientError>,
+                >
+        }
+    };
+
+    let old_task = tokio::spawn(test_drive(
+        Arc::clone(&algorithm),
+        make_req("CASE_OLD_PENDING", "A", false),
+        serve_peer(
+            Arc::clone(&old_entered),
+            Arc::clone(&release_old),
+            Arc::clone(&advisor_calls),
+        ),
+    ));
+    old_entered.notified().await;
+    assert_eq!(advisor_calls.load(Ordering::SeqCst), 1);
+
+    // Finalize the old task while its review is still in flight; the reserved review
+    // causes the closing turn to pass through without consulting the advisor.
+    let (closing_model, _) = test_drive(
+        Arc::clone(&algorithm),
+        make_req("CASE_FINAL_OLD", "A", true),
+        serve_peer(
+            Arc::clone(&old_entered),
+            Arc::clone(&release_old),
+            Arc::clone(&advisor_calls),
+        ),
+    )
+    .await?;
+    assert_eq!(closing_model, EXECUTOR);
+    assert_eq!(advisor_calls.load(Ordering::SeqCst), 1);
+
+    // Reusing scope "A" starts a fresh budget and spends its single allowed review;
+    // sibling scope "B" also gets its own single review.
+    let (_, _) = test_drive(
+        Arc::clone(&algorithm),
+        make_req("CASE_NEW_APPROVED", "A", false),
+        serve_peer(
+            Arc::clone(&old_entered),
+            Arc::clone(&release_old),
+            Arc::clone(&advisor_calls),
+        ),
+    )
+    .await?;
+    assert_eq!(advisor_calls.load(Ordering::SeqCst), 2);
+
+    let (_, _) = test_drive(
+        Arc::clone(&algorithm),
+        make_req("CASE_B_APPROVED", "B", false),
+        serve_peer(
+            Arc::clone(&old_entered),
+            Arc::clone(&release_old),
+            Arc::clone(&advisor_calls),
+        ),
+    )
+    .await?;
+    assert_eq!(advisor_calls.load(Ordering::SeqCst), 3);
+
+    // Now release the old task's failing advisor call; it fails closed without
+    // refunding the newer task's already-completed review budget.
+    release_old.notify_waiters();
+    assert!(old_task.await.expect("old task joined").is_err());
+
+    let (_, _) = test_drive(
+        Arc::clone(&algorithm),
+        make_req("CASE_A_AFTER_OLD_FAILURE", "A", false),
+        serve_peer(
+            Arc::clone(&old_entered),
+            Arc::clone(&release_old),
+            Arc::clone(&advisor_calls),
+        ),
+    )
+    .await?;
+    let (_, _) = test_drive(
+        algorithm,
+        make_req("CASE_B_SPENT_CONTROL", "B", false),
+        serve_peer(old_entered, release_old, Arc::clone(&advisor_calls)),
+    )
+    .await?;
+    assert_eq!(
+        advisor_calls.load(Ordering::SeqCst),
+        3,
+        "late failure from finalized generation must not grant an extra review to reused scope A"
+    );
+    Ok(())
+}

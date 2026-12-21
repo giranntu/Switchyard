@@ -266,7 +266,7 @@ impl AdvisorGate {
                 turn.into_response(),
             ));
         }
-        if !self.budget.try_reserve(scope) {
+        let Some(ticket) = self.budget.try_reserve(scope) else {
             if stall {
                 self.budget.clear_stall_fired(stall_key);
             }
@@ -275,7 +275,7 @@ impl AdvisorGate {
                 request,
                 turn.into_response(),
             ));
-        }
+        };
 
         let trigger_label = decision.fired.unwrap_or("stall");
         let review_tail = visible_text(&turn.agg).or_else(|| {
@@ -286,6 +286,7 @@ impl AdvisorGate {
             .await
         {
             Ok(ConsultOutcome::Approve) => {
+                self.budget.complete_review(scope, ticket);
                 driver.set_evidence(serde_json::json!({
                     "source": "advisor",
                     "verdict": "approve",
@@ -298,6 +299,7 @@ impl AdvisorGate {
                 ))
             }
             Ok(ConsultOutcome::Redo { plan }) => {
+                self.budget.complete_review(scope, ticket);
                 driver.set_evidence(serde_json::json!({
                     "source": "advisor",
                     "verdict": "redo",
@@ -313,8 +315,7 @@ impl AdvisorGate {
                 ))
             }
             Ok(ConsultOutcome::Failed { reason }) => {
-                self.budget.refund_failure(scope);
-                if stall {
+                if self.budget.refund_failure(scope, ticket) && stall {
                     self.budget.clear_stall_fired(stall_key);
                 }
                 driver.set_evidence(serde_json::json!({
@@ -330,8 +331,7 @@ impl AdvisorGate {
                 ))
             }
             Err(error) => {
-                self.budget.refund_failure(scope);
-                if stall {
+                if self.budget.refund_failure(scope, ticket) && stall {
                     self.budget.clear_stall_fired(stall_key);
                 }
                 Err(error)
