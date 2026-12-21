@@ -127,6 +127,15 @@ fn rejects_invalid_stage_pools() {
             "expected error for pool:\n{pool}"
         );
     }
+
+    let duplicate = format!(
+        "{FOUR_TARGET_BASE}[routes.stage.pool]\ntargets = [\"small\", \"medium_a\", \"medium_a\", \"large\"]\n"
+    );
+    let duplicate_err = load_error(&duplicate);
+    assert!(
+        duplicate_err.contains("pool targets must be unique, medium_a is repeated"),
+        "{duplicate_err}"
+    );
 }
 
 #[test]
@@ -196,4 +205,14 @@ targets = ["small", "medium", "large"]
             "{override_block}: {error}"
         );
     }
+
+    let duplicate = base.replace(
+        "targets = [\"small\", \"medium\", \"large\"]",
+        "targets = [\"small\", \"medium\", \"medium\", \"large\"]",
+    );
+    let duplicate_err = load_error(&duplicate);
+    assert!(
+        duplicate_err.contains("pool targets must be unique, medium is repeated"),
+        "{duplicate_err}"
+    );
 }

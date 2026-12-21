@@ -32,6 +32,12 @@ impl TargetPool {
                 message: "pool needs at least two targets".to_string(),
             });
         }
+        let mut seen = HashSet::with_capacity(targets.len());
+        if let Some(duplicate) = targets.iter().find(|target| !seen.insert(*target)) {
+            return Err(LibsyError::AlgorithmError {
+                message: format!("pool targets must be unique, {duplicate} is repeated"),
+            });
+        }
         let (anchors, boundaries) = if positions.is_empty() {
             let count = targets.len();
             let count_f = count as f64;
@@ -459,6 +465,18 @@ mod tests {
         assert_eq!(
             two.resolve_ambiguous(0.5, true).unwrap(),
             &ModelId::from("strong")
+        );
+    }
+
+    #[test]
+    fn rejects_duplicate_pool_targets() {
+        let error = TargetPool::new(ids(&["weak", "mid", "mid", "strong"]), vec![])
+            .expect_err("duplicate target rejected");
+        assert!(
+            error
+                .to_string()
+                .contains("pool targets must be unique, mid is repeated"),
+            "{error}"
         );
     }
 }
