@@ -252,7 +252,7 @@ async fn routes_on_latest_user_text_and_reuses_decision_for_tool_steps() -> libs
     assert_eq!(calls.load(Ordering::Relaxed), 1);
 
     let fallback = selected(
-        route,
+        Arc::clone(&route),
         Request {
             llm_request: text_request(Some("auto".to_string()), ""),
             raw_request: None,
@@ -261,6 +261,68 @@ async fn routes_on_latest_user_text_and_reuses_decision_for_tool_steps() -> libs
     )
     .await?;
     assert_eq!(fallback, "small");
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn session_final_serves_retained_target_then_releases_session_assignment() -> libsy::Result<()>
+{
+    let (forward, calls, _prompts) = forward();
+    let route: Arc<dyn Algorithm> = Arc::new(
+        PrefillRouterAlgo::from_forward(target_set(), forward).map_err(|error| {
+            LibsyError::AlgorithmError {
+                message: error.to_string(),
+            }
+        })?,
+    );
+
+    let with_session = |messages: Vec<Message>, session_final: bool| Request {
+        llm_request: LlmRequest {
+            model: Some("auto".to_string()),
+            messages,
+            ..LlmRequest::default()
+        },
+        raw_request: None,
+        metadata: Some(switchyard_protocol::Metadata {
+            session_id: Some("prefill-session-1".to_string()),
+            session_final: Some(session_final),
+            ..switchyard_protocol::Metadata::default()
+        }),
+    };
+    let tool_continuation = || {
+        vec![
+            Message::text(Role::Assistant, "calling tool"),
+            Message::new(
+                Role::User,
+                vec![ContentBlock::ToolResult(ToolResult {
+                    tool_call_id: "call-prefill".to_string(),
+                    content: vec![ContentBlock::Text {
+                        text: "rows=17".to_string(),
+                    }],
+                    is_error: None,
+                })],
+            ),
+        ]
+    };
+
+    // Prime scores "follow-up" -> "large" and latches the session.
+    let primed = selected(
+        Arc::clone(&route),
+        with_session(vec![Message::text(Role::User, "follow-up task")], false),
+    )
+    .await?;
+    assert_eq!(primed, "large");
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+
+    // Closing tool continuation still uses the retained "large" target, then releases it.
+    let closing = selected(Arc::clone(&route), with_session(tool_continuation(), true)).await?;
+    assert_eq!(closing, "large");
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+
+    // Reusing the session ID afterward starts clean without the previous assignment.
+    let after_final = selected(route, with_session(tool_continuation(), false)).await?;
+    assert_eq!(after_final, "small");
     assert_eq!(calls.load(Ordering::Relaxed), 1);
     Ok(())
 }

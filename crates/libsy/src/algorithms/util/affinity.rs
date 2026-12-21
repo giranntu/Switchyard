@@ -180,7 +180,7 @@ impl AffinityRouter {
     }
 
     /// Drops the assignments retained for `session`, including its sub-agents'.
-    pub(crate) fn release_session(&self, session: &str) {
+    pub fn release_session(&self, session: &str) {
         self.assignments
             .lock()
             .retain(|identity, _| match identity {
@@ -188,6 +188,27 @@ impl AffinityRouter {
                     id != session
                 }
             });
+    }
+
+    /// Drops the assignment retained for `request`, covering both explicit session IDs
+    /// and unkeyed `message_hash_fallback` sessions.
+    pub fn release_request(&self, request: &Request) {
+        if let Some(session) = request
+            .metadata
+            .as_ref()
+            .and_then(|metadata| metadata.session_id.as_deref())
+            .filter(|id| !id.is_empty())
+        {
+            self.release_session(session);
+            return;
+        }
+        let is_subagent = request
+            .metadata
+            .as_ref()
+            .is_some_and(|metadata| metadata.is_subagent);
+        if let Some(key) = retention_key(request, self.message_hash_fallback && !is_subagent) {
+            self.assignments.lock().remove(&key);
+        }
     }
 
     /// Whether a decision for `model` should be retained.

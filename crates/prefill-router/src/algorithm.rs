@@ -11,7 +11,7 @@ use libsy::{
     AffinityRouter, Algorithm, Classifier, Driver, Event, LibsyError, Processor, RoutingOutcome,
     State,
 };
-use switchyard_protocol::{ContentBlock, Message, ModelId, Request, Role};
+use switchyard_protocol::{ContentBlock, LlmRequest, Message, ModelId, Request, Role};
 use tokio::sync::Mutex;
 
 use crate::{
@@ -146,6 +146,39 @@ impl Algorithm for PrefillRouterAlgo {
 
     async fn route(
         self: Arc<Self>,
+        driver: Driver,
+        request: Request,
+    ) -> libsy::Result<RoutingOutcome> {
+        let ended = request
+            .metadata
+            .as_ref()
+            .is_some_and(|metadata| metadata.session_final == Some(true))
+            .then(|| Request {
+                llm_request: LlmRequest {
+                    messages: request
+                        .llm_request
+                        .messages
+                        .iter()
+                        .find(|message| message.role == Role::User)
+                        .cloned()
+                        .into_iter()
+                        .collect(),
+                    ..LlmRequest::default()
+                },
+                raw_request: None,
+                metadata: request.metadata.clone(),
+            });
+        let result = self.route_inner(driver, request).await;
+        if let Some(ended) = &ended {
+            self.affinity.release_request(ended);
+        }
+        result
+    }
+}
+
+impl PrefillRouterAlgo {
+    async fn route_inner(
+        &self,
         driver: Driver,
         mut request: Request,
     ) -> libsy::Result<RoutingOutcome> {
