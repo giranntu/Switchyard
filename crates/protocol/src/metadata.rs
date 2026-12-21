@@ -274,7 +274,9 @@ impl Metadata {
 ///
 /// Use [`Metadata::session_key`] to build a key from request metadata; it filters empty
 /// IDs and returns `None` for sub-agents that lack an `agent_id`.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(
+    Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize,
+)]
 pub struct SessionKey {
     /// Stable identifier for the session or conversation.
     pub session_id: String,
@@ -292,6 +294,24 @@ impl SessionKey {
             session_id: session_id.into(),
             agent_id: agent_id.filter(|id| !id.is_empty()),
         }
+    }
+
+    /// Extracts the storage key and whether `request` marks the final turn.
+    ///
+    /// Returns `None` when `request` carries no session ID or comes from an
+    /// unidentifiable sub-agent (`is_subagent` without `agent_id`).
+    pub fn from_request(request: &crate::Request) -> Option<(Self, bool)> {
+        let metadata = request.metadata.as_ref()?;
+        let key = metadata.session_key()?;
+        Some((key, metadata.session_final == Some(true)))
+    }
+
+    /// Normalizes `headers` with [`Metadata::from_headers`] and extracts the storage key
+    /// and final-turn flag.
+    pub fn from_headers(headers: &http::HeaderMap) -> Option<(Self, bool)> {
+        let metadata = Metadata::from_headers(headers);
+        let key = metadata.session_key()?;
+        Some((key, metadata.session_final == Some(true)))
     }
 }
 
