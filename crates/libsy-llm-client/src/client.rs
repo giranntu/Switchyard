@@ -1605,16 +1605,6 @@ fn is_secret_header(name: &str, value: &str) -> bool {
         "openai-beta",
     ]
     .contains(&lower.as_str())
-        || [
-            "x-stainless-",
-            "x-switchyard-",
-            "x-claude-code-",
-            "x-codex-",
-            "x-dynamo-",
-            "x-nemo-relay-",
-        ]
-        .iter()
-        .any(|prefix| lower.starts_with(prefix))
     {
         return false;
     }
@@ -1627,11 +1617,26 @@ fn is_secret_header(name: &str, value: &str) -> bool {
         "auth",
         "pin",
         "cred",
+        "password",
+        "bearer",
     ]
     .iter()
     .any(|part| lower.contains(part));
     if credential_named {
         return !value.is_empty();
+    }
+    if [
+        "x-stainless-",
+        "x-switchyard-",
+        "x-claude-code-",
+        "x-codex-",
+        "x-dynamo-",
+        "x-nemo-relay-",
+    ]
+    .iter()
+    .any(|prefix| lower.starts_with(prefix))
+    {
+        return false;
     }
     value.len() >= 4 && !matches!(value, "true" | "false" | "null")
 }
@@ -5106,5 +5111,41 @@ mod tests {
             "recovered"
         );
         Ok(())
+    }
+
+    #[test]
+    fn credential_named_headers_under_telemetry_prefixes_are_redacted() {
+        let mut headers = http::HeaderMap::new();
+        headers.insert(
+            "x-nemo-relay-token",
+            http::HeaderValue::from_static("relay-secret-42"),
+        );
+        headers.insert(
+            "x-switchyard-api-key",
+            http::HeaderValue::from_static("sy-key-99"),
+        );
+        headers.insert(
+            "x-nemo-relay-session-id",
+            http::HeaderValue::from_static("sess-12345"),
+        );
+        headers.insert(
+            "x-stainless-timeout",
+            http::HeaderValue::from_static("30000"),
+        );
+        let metadata = Metadata {
+            http_headers: Some(headers),
+            ..Default::default()
+        };
+        let body = json!({
+            "error": {
+                "message": "bad upstream auth relay-secret-42 / sy-key-99 on sess-12345 within 30000ms"
+            }
+        })
+        .to_string();
+        let scrubbed = redact_forwarded_headers(body, Some(&metadata), true);
+        assert!(!scrubbed.contains("relay-secret-42"));
+        assert!(!scrubbed.contains("sy-key-99"));
+        assert!(scrubbed.contains("sess-12345"));
+        assert!(scrubbed.contains("30000ms"));
     }
 }
