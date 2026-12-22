@@ -85,7 +85,8 @@ or `METRICS_CONFIG` disables the override; StageRouter is unaffected.
 
 PreProc polls `sglang:num_queue_reqs` and `sglang:num_running_reqs` by default.
 Setting `engine = "vllm"` on a `[[models]]` entry polls
-`vllm:num_requests_waiting` and `vllm:num_requests_running` instead. Queries run
+`vllm:num_requests_waiting` and `vllm:num_requests_running` instead. Set `model` to
+the provider model ID from `targets.<name>.id`. Queries run
 through the Prometheus endpoint in [metrics.toml](config/metrics.toml). Select
 every engine in each pool exactly once. Duplicate rank series or missing workers
 distort the counts; this example does not detect those cases or check worker health.
