@@ -1089,8 +1089,10 @@ pub trait Algorithm: Send + Sync + 'static {
 
     /// Like [`Self::run_stream`], using caller-managed `state` instead of in-memory session storage.
     ///
-    /// Key external records by [`SessionKey`] and serialize the load, route, and save-or-delete
-    /// steps per key. Independent sessions can run concurrently. When `session_final` is `true`,
+    /// Key external records by tenant, logical route, and [`SessionKey`], and serialize the load,
+    /// route, and save-or-delete steps per key. Independent sessions can run concurrently. Treat a
+    /// failed store read as non-committing (route with [`State::default()`] and skip saving) so a
+    /// transient outage cannot overwrite committed state. When `session_final` is `true`,
     /// successful runs return an empty `outcome.state.extra`, and failed runs emit no
     /// [`Step::Done`]. In both cases, delete all stored records for `session_id` and coordinate
     /// across the session, or reject saves from an earlier session generation, so an in-flight
@@ -1101,14 +1103,14 @@ pub trait Algorithm: Send + Sync + 'static {
         models: Arc<RuntimeModels>,
         state: State,
     ) -> StepStream {
-        if !self.supports_host_state() {
-            let probe = Request::default();
+        let tracks_calls = self.tracks_calls(&request);
+        if !self.supports_host_state() || tracks_calls {
             let message = if self.tracks_answers() {
                 format!(
                     "algorithm {} tracks served answers and cannot use caller-managed state",
                     self.name()
                 )
-            } else if self.tracks_calls(&probe) {
+            } else if tracks_calls {
                 format!(
                     "algorithm {} tracks completed calls and cannot use caller-managed state",
                     self.name()
@@ -2500,5 +2502,51 @@ mod tests {
                 if message.contains("tracks served answers")
         ));
         assert!(stream.next().await.is_none());
+
+        struct RequestDependentCallTracker;
+
+        #[async_trait]
+        impl Algorithm for RequestDependentCallTracker {
+            fn name(&self) -> &str {
+                "call_tracker"
+            }
+
+            fn tracks_calls(&self, request: &Request) -> bool {
+                request.llm_request.model.as_deref() == Some("tracked")
+            }
+
+            async fn route(
+                self: Arc<Self>,
+                _driver: Driver,
+                request: Request,
+            ) -> Result<RoutingOutcome> {
+                Ok(RoutingOutcome::route_to("m".into(), vec![], request))
+            }
+        }
+
+        let call_algo: Arc<dyn Algorithm> = Arc::new(RequestDependentCallTracker);
+        let mut tracked_req = request();
+        tracked_req.llm_request.model = Some("tracked".into());
+        let mut rejected = Arc::clone(&call_algo).run_stream_with_host_state(
+            tracked_req,
+            Arc::new(RuntimeModels::default()),
+            State::default(),
+        );
+        assert!(matches!(
+            rejected.next().await,
+            Some(Err(LibsyError::AlgorithmError { message }))
+                if message.contains("tracks completed calls")
+        ));
+        assert!(rejected.next().await.is_none());
+
+        let mut untracked_req = request();
+        untracked_req.llm_request.model = Some("untracked".into());
+        let mut admitted = call_algo.run_stream_with_host_state(
+            untracked_req,
+            Arc::new(RuntimeModels::default()),
+            State::default(),
+        );
+        assert!(matches!(admitted.next().await, Some(Ok(Step::Done(_)))));
+        assert!(admitted.next().await.is_none());
     }
 }
