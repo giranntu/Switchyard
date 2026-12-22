@@ -1106,9 +1106,10 @@ pub trait Algorithm: Send + Sync + 'static {
         models: Arc<RuntimeModels>,
         state: State,
     ) -> StepStream {
+        let tracks_answers = self.tracks_answers();
         let tracks_calls = self.tracks_calls(&request);
-        if !self.supports_host_state() || tracks_calls {
-            let reason = if self.tracks_answers() {
+        if !self.supports_host_state() || tracks_answers || tracks_calls {
+            let reason = if tracks_answers {
                 "tracks served answers"
             } else if tracks_calls {
                 "tracks completed calls"
@@ -2580,5 +2581,43 @@ mod tests {
         );
         assert!(matches!(admitted.next().await, Some(Ok(Step::Done(_)))));
         assert!(admitted.next().await.is_none());
+
+        struct MisconfiguredAnswerTracker;
+
+        #[async_trait]
+        impl Algorithm for MisconfiguredAnswerTracker {
+            fn name(&self) -> &str {
+                "answer_tracker"
+            }
+
+            fn supports_host_state(&self) -> bool {
+                true
+            }
+
+            fn tracks_answers(&self) -> bool {
+                true
+            }
+
+            async fn route(
+                self: Arc<Self>,
+                _driver: Driver,
+                request: Request,
+            ) -> Result<RoutingOutcome> {
+                Ok(RoutingOutcome::route_to("m".into(), vec![], request))
+            }
+        }
+
+        let answer_algo: Arc<dyn Algorithm> = Arc::new(MisconfiguredAnswerTracker);
+        let mut answer_stream = answer_algo.run_stream_with_host_state(
+            request(),
+            Arc::new(RuntimeModels::default()),
+            State::default(),
+        );
+        assert!(matches!(
+            answer_stream.next().await,
+            Some(Err(LibsyError::AlgorithmError { message }))
+                if message.contains("tracks served answers")
+        ));
+        assert!(answer_stream.next().await.is_none());
     }
 }

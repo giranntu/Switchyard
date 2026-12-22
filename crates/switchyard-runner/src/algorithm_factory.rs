@@ -166,6 +166,7 @@ impl ConfiguredAlgorithm {
             .as_ref()
             .is_none_or(|eligibility| !eligibility.has_task_state())
             && self.standard.algorithm.supports_host_state()
+            && !self.standard.algorithm.tracks_answers()
     }
 
     /// Checks requirements before yielding model or Decision calls.
