@@ -180,17 +180,20 @@ accept target requirements.
 Pass `state=None` to use the handle's in-memory session storage, or pass a
 `state` mapping and save `outcome.state` for multi-process storage. Use
 `session_key(headers)` to extract `(key, session_final)` where `key` carries
-`session_id` and `agent_id`. Keying storage by `key` keeps child-agent records
+`session_id` and `agent_id`. Namespace stored records by tenant, logical route
+ID, and `key` so distinct routes do not share state and child-agent records stay
 separate from the root session across delegated work and child maintenance
-turns. Serialize the load, route, and save-or-delete steps per
-`(session_id, agent_id)`. Independent sessions can run concurrently. When
-`session_final` is `True`, delete all stored records for `session_id` whether
+turns. Serialize the load, route, and save-or-delete steps per scoped key.
+Independent sessions can run concurrently. When `session_final` is `True`,
+delete all stored records for `session_id` under that route namespace whether
 routing succeeds or fails before `Step.Done`. Coordinate finalization across
 `session_id`, or reject saves from an earlier session generation, so an
-in-flight child run cannot recreate a finalized session. On store read failure,
-fall open to `{}`; on write failure, skip saving. Routes using `vgr`,
-`advisor_gate`, `cache_aware` `stage_router`, or `scope = "task"` target
-eligibility reject caller-managed `state`.
+in-flight child run cannot recreate a finalized session. Distinguish a missing
+record from a store read error: on a read error, route with `{}` and skip saving
+`outcome.state` so a transient outage cannot overwrite committed state; on a
+write error, skip saving. Routes using `vgr`, `advisor_gate`, `cache_aware`
+`stage_router`, or `scope = "task"` target eligibility reject caller-managed
+`state`.
 
 ### Concurrent calls and cancellation
 

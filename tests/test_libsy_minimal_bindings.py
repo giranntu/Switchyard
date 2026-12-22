@@ -804,3 +804,70 @@ async def test_session_key_partitions_stateless_store_across_root_and_subagents(
             run_models={},
         )
     assert redis_store == {}
+
+
+@pytest.mark.asyncio
+async def test_case_variant_correlation_headers_agree_between_session_key_and_run_stream() -> None:
+    router = algorithms.stage_router(picker="efficient_first", confidence_threshold=0.5)
+    models = {"efficient": ["fast"], "capable": ["strong"], "any": ["strong", "fast"]}
+    seed_req = {
+        "model": "auto",
+        "messages": [
+            {"role": "user", "content": [{"type": "text", "text": "fix build"}]},
+            {
+                "role": "assistant",
+                "content": [
+                    {
+                        "type": "tool_call",
+                        "id": "c1",
+                        "name": "Bash",
+                        "arguments": {"command": "cargo test"},
+                    }
+                ],
+            },
+            {
+                "role": "tool",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_call_id": "c1",
+                        "content": [{"type": "text", "text": "fatal runtime error: out of memory"}],
+                        "is_error": True,
+                    }
+                ],
+            },
+        ],
+    }
+    seed_steps = router.run_stream(
+        seed_req,
+        models,
+        headers={"x-switchyard-session-id": "session-upper"},
+        state={},
+    )
+    saved_state = [s.outcome.state async for s in seed_steps if isinstance(s, Step.Done)][0]
+    assert saved_state != {}
+
+    ambiguous = {
+        "x-switchyard-session-id": "session-lower",
+        "X-Switchyard-Session-Id": "session-upper",
+        "x-switchyard-session-final": "true",
+        "X-Switchyard-Session-Final": "false",
+    }
+
+    for _ in range(32):
+        extracted = session_key(ambiguous)
+        assert extracted == (
+            {"session_id": "session-upper", "agent_id": None},
+            False,
+        )
+        steps = router.run_stream(
+            request_body(),
+            models,
+            headers=ambiguous,
+            state=saved_state,
+        )
+        outcomes = [step.outcome async for step in steps if isinstance(step, Step.Done)]
+        assert len(outcomes) == 1
+        assert outcomes[0].selected_model_ids[0] == "strong"
+        assert outcomes[0].state != {}
+

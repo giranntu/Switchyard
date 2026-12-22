@@ -66,8 +66,16 @@ fn category_models_from_python(
 
 /// Convert Python-owned headers into the request metadata expected by libsy.
 fn header_map_from_python(headers: &HashMap<String, String>) -> PyResult<http::HeaderMap> {
+    let mut entries: Vec<(&str, &str)> = headers
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    // Sort before appending so case-variant keys resolve identically across calls
+    // regardless of per-HashMap hash seeds.
+    entries.sort_unstable();
+
     let mut result = http::HeaderMap::new();
-    for (name, value) in headers {
+    for (name, value) in entries {
         let name = HeaderName::from_bytes(name.as_bytes())
             .map_err(|error| PyValueError::new_err(error.to_string()))?;
         let value = HeaderValue::from_str(value)

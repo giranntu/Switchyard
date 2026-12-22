@@ -208,16 +208,19 @@ Caller-managed state overrides the router's in-memory session storage even when
 passing `state=None` in Python uses the router's in-memory session storage.
 
 Use `SessionKey::from_headers` in Rust or `session_key(headers)` in Python to
-extract `((session_id, agent_id), session_final)`. Keying storage by
-`(session_id, agent_id)` keeps child-agent records separate from the root
-session across delegated work and child maintenance turns. Serialize the load,
-route, and save-or-delete operation for each `(session_id, agent_id)`.
-Independent sessions can run concurrently. When `session_final` is true, delete
-all stored records for `session_id` even if routing fails before `Step::Done`.
-Coordinate finalization across `session_id`, or reject saves from an earlier
-session generation, so an in-flight child run cannot recreate a finalized
-session. `switchyard-server` starts each request with an empty `State`, so
-server clients still send `x-switchyard-session-id`.
+extract `((session_id, agent_id), session_final)`. Namespace stored records by
+tenant, logical route ID, and `(session_id, agent_id)` so distinct routes do not
+share state and child-agent records stay separate from the root session across
+delegated work and child maintenance turns. Serialize the load, route, and
+save-or-delete operation per scoped key. Independent sessions can run
+concurrently. Distinguish a missing record from a store read failure: on a read
+error, route with an empty state and skip saving `RoutingOutcome.state` so a
+transient outage cannot overwrite committed state. When `session_final` is true,
+delete all stored records for `session_id` under that route namespace even if
+routing fails before `Step::Done`. Coordinate finalization across `session_id`,
+or reject saves from an earlier session generation, so an in-flight child run
+cannot recreate a finalized session. `switchyard-server` starts each request
+with an empty `State`, so server clients still send `x-switchyard-session-id`.
 
 ## Example use
 
