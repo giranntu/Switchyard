@@ -179,21 +179,29 @@ accept target requirements.
 
 ### Store routing state in your application
 
+!!! note
+    Caller-managed `state` and `session_key` apply to unreleased `main` builds
+    after `0.5.0`.
+
 Pass `state=None` to let the router keep session state. To store it yourself,
 pass `{}` on the first request. On later requests, pass the previous
 `outcome.state`.
 
-Call `session_key(headers)` to get the session identity and final-turn flag. It
-returns `None` when the request has no usable identity. Store each agent
-separately. Include the tenant and route ID in the storage key, for example
+Call `session_key(headers)` to get the session identity and final-turn flag.
+When it returns `None`, route with `state={}` and leave stored records
+unchanged. Otherwise store each agent separately, including the tenant and
+route ID in the storage key, for example
 `(tenant, route_id, identity["session_id"], identity["agent_id"])`.
 
 Run one request at a time for each key. If a read fails, route with `{}` and
 leave the saved state unchanged.
 
-When `session_final` is `True`, delete the session's records for that tenant
-and route, even if routing fails. Finish pending writes before deletion, or
-reject writes from the ended session.
+When `session_final` is `True`, stop admitting operations for the session
+before draining active load-route-save operations, including child runs on
+other agent keys, and deleting the session's records for that tenant and
+route, even if routing fails. Reject delayed operations from the ended
+session, or fence saves with a session generation before reusing the session
+ID.
 
 Caller-managed state is unavailable for VGR, Advisor, Prefill, cache-aware
 Stage, and routes with task-scoped target requirements.
