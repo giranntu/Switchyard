@@ -252,7 +252,7 @@ async fn routes_on_latest_user_text_and_reuses_decision_for_tool_steps() -> libs
     assert_eq!(calls.load(Ordering::Relaxed), 1);
 
     let fallback = selected(
-        Arc::clone(&route),
+        route,
         Request {
             llm_request: text_request(Some("auto".to_string()), ""),
             raw_request: None,
@@ -265,17 +265,36 @@ async fn routes_on_latest_user_text_and_reuses_decision_for_tool_steps() -> libs
     Ok(())
 }
 
+fn tool_continuation() -> Vec<Message> {
+    vec![
+        Message::text(Role::Assistant, "calling tool"),
+        Message::new(
+            Role::User,
+            vec![ContentBlock::ToolResult(ToolResult {
+                tool_call_id: "call-prefill".to_string(),
+                content: vec![ContentBlock::Text {
+                    text: "rows=17".to_string(),
+                }],
+                is_error: None,
+            })],
+        ),
+    ]
+}
+
+fn build_prefill(forward: impl PrefillForward + 'static) -> libsy::Result<Arc<PrefillRouterAlgo>> {
+    PrefillRouterAlgo::from_forward(target_set(), forward)
+        .map(Arc::new)
+        .map_err(|error| LibsyError::AlgorithmError {
+            message: error.to_string(),
+        })
+}
+
 #[tokio::test]
 async fn session_final_serves_retained_target_then_releases_session_assignment() -> libsy::Result<()>
 {
     let (forward, calls, _prompts) = forward();
-    let route: Arc<dyn Algorithm> = Arc::new(
-        PrefillRouterAlgo::from_forward(target_set(), forward).map_err(|error| {
-            LibsyError::AlgorithmError {
-                message: error.to_string(),
-            }
-        })?,
-    );
+    let algo = build_prefill(forward)?;
+    let route: Arc<dyn Algorithm> = Arc::clone(&algo) as _;
 
     let with_session = |messages: Vec<Message>, session_final: bool| Request {
         llm_request: LlmRequest {
@@ -290,131 +309,90 @@ async fn session_final_serves_retained_target_then_releases_session_assignment()
             ..switchyard_protocol::Metadata::default()
         }),
     };
-    let tool_continuation = || {
-        vec![
-            Message::text(Role::Assistant, "calling tool"),
-            Message::new(
-                Role::User,
-                vec![ContentBlock::ToolResult(ToolResult {
-                    tool_call_id: "call-prefill".to_string(),
-                    content: vec![ContentBlock::Text {
-                        text: "rows=17".to_string(),
-                    }],
-                    is_error: None,
-                })],
-            ),
-        ]
-    };
 
-    // Prime scores "follow-up" -> "large" and latches the session.
-    let primed = selected(
-        Arc::clone(&route),
-        with_session(vec![Message::text(Role::User, "follow-up task")], false),
-    )
-    .await?;
-    assert_eq!(primed, "large");
+    assert_eq!(
+        selected(
+            Arc::clone(&route),
+            with_session(vec![Message::text(Role::User, "follow-up task")], false),
+        )
+        .await?,
+        "large"
+    );
+    assert_eq!(
+        selected(Arc::clone(&route), with_session(tool_continuation(), true)).await?,
+        "large"
+    );
+    assert_eq!(
+        selected(route, with_session(tool_continuation(), false)).await?,
+        "small"
+    );
     assert_eq!(calls.load(Ordering::Relaxed), 1);
-
-    // Closing tool continuation still uses the retained "large" target, then releases it.
-    let closing = selected(Arc::clone(&route), with_session(tool_continuation(), true)).await?;
-    assert_eq!(closing, "large");
-    assert_eq!(calls.load(Ordering::Relaxed), 1);
-
-    // Reusing the session ID afterward starts clean without the previous assignment.
-    let after_final = selected(route, with_session(tool_continuation(), false)).await?;
-    assert_eq!(after_final, "small");
-    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    assert_eq!(algo.active_session_locks(), 0);
     Ok(())
 }
 
 #[tokio::test]
-async fn final_release_preserves_unkeyed_fallbacks_and_subagent_isolation() -> libsy::Result<()> {
+async fn unkeyed_final_preserves_message_affinity_and_unidentified_child_cannot_clear_session()
+-> libsy::Result<()> {
     let (forward, calls, _prompts) = forward();
-    let route: Arc<dyn Algorithm> = Arc::new(
-        PrefillRouterAlgo::from_forward(target_set(), forward).map_err(|error| {
-            LibsyError::AlgorithmError {
-                message: error.to_string(),
-            }
-        })?,
-    );
+    let route: Arc<dyn Algorithm> = build_prefill(forward)?;
 
-    let tool_with_opening = |opening: &str| {
-        vec![
-            Message::text(Role::User, opening),
-            Message::text(Role::Assistant, "calling tool"),
-            Message::new(
-                Role::User,
-                vec![ContentBlock::ToolResult(ToolResult {
-                    tool_call_id: "call-1".to_string(),
-                    content: vec![ContentBlock::Text {
-                        text: "ok".to_string(),
-                    }],
-                    is_error: None,
-                })],
-            ),
-        ]
-    };
-    let tool_only = || {
-        vec![
-            Message::text(Role::Assistant, "calling tool"),
-            Message::new(
-                Role::User,
-                vec![ContentBlock::ToolResult(ToolResult {
-                    tool_call_id: "call-1".to_string(),
-                    content: vec![ContentBlock::Text {
-                        text: "ok".to_string(),
-                    }],
-                    is_error: None,
-                })],
-            ),
-        ]
-    };
+    let mut unkeyed_with_tool = vec![Message::text(Role::User, "follow-up shared")];
+    unkeyed_with_tool.extend(tool_continuation());
 
-    // 1. Unkeyed conversations sharing an opening prompt keep their fallback affinity
-    //    (0 extra forward calls) when one unkeyed caller sets session_final without a session_id.
-    let unkeyed_open = Request {
-        llm_request: text_request(Some("auto".to_string()), "follow-up shared"),
-        raw_request: None,
-        metadata: None,
-    };
-    assert_eq!(selected(Arc::clone(&route), unkeyed_open).await?, "large");
-    assert_eq!(calls.load(Ordering::Relaxed), 1);
-    let unkeyed_final = Request {
-        llm_request: LlmRequest {
-            model: Some("auto".to_string()),
-            messages: tool_with_opening("follow-up shared"),
-            ..LlmRequest::default()
-        },
-        raw_request: None,
-        metadata: Some(switchyard_protocol::Metadata {
-            session_final: Some(true),
-            ..switchyard_protocol::Metadata::default()
-        }),
-    };
-    assert_eq!(selected(Arc::clone(&route), unkeyed_final).await?, "large");
-    assert_eq!(calls.load(Ordering::Relaxed), 1);
-    let unkeyed_peer = Request {
-        llm_request: LlmRequest {
-            model: Some("auto".to_string()),
-            messages: tool_with_opening("follow-up shared"),
-            ..LlmRequest::default()
-        },
-        raw_request: None,
-        metadata: None,
-    };
-    assert_eq!(selected(Arc::clone(&route), unkeyed_peer).await?, "large");
     assert_eq!(
-        calls.load(Ordering::Relaxed),
-        1,
-        "peer unkeyed conversation must keep retained fallback without re-scoring"
+        selected(
+            Arc::clone(&route),
+            Request {
+                llm_request: text_request(Some("auto".to_string()), "follow-up shared"),
+                raw_request: None,
+                metadata: None,
+            },
+        )
+        .await?,
+        "large"
     );
+    assert_eq!(
+        selected(
+            Arc::clone(&route),
+            Request {
+                llm_request: LlmRequest {
+                    model: Some("auto".to_string()),
+                    messages: unkeyed_with_tool.clone(),
+                    ..LlmRequest::default()
+                },
+                raw_request: None,
+                metadata: Some(switchyard_protocol::Metadata {
+                    session_final: Some(true),
+                    ..switchyard_protocol::Metadata::default()
+                }),
+            },
+        )
+        .await?,
+        "large"
+    );
+    assert_eq!(
+        selected(
+            Arc::clone(&route),
+            Request {
+                llm_request: LlmRequest {
+                    model: Some("auto".to_string()),
+                    messages: unkeyed_with_tool,
+                    ..LlmRequest::default()
+                },
+                raw_request: None,
+                metadata: None,
+            },
+        )
+        .await?,
+        "large"
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
 
-    // 2. Unidentifiable child cannot clear root or identified-child state; identified child
-    //    clears only itself; root clears the session family.
-    let build_req = |messages: Vec<Message>,
-                     agent_id: Option<&str>,
-                     is_subagent: bool,
-                     session_final: bool| Request {
+    let session_req = |messages: Vec<Message>,
+                       agent_id: Option<&str>,
+                       is_subagent: bool,
+                       session_final: bool| Request {
         llm_request: LlmRequest {
             model: Some("auto".to_string()),
             messages,
@@ -433,12 +411,12 @@ async fn final_release_preserves_unkeyed_fallbacks_and_subagent_isolation() -> l
     assert_eq!(
         selected(
             Arc::clone(&route),
-            build_req(
+            session_req(
                 vec![Message::text(Role::User, "follow-up root")],
                 None,
                 false,
                 false
-            )
+            ),
         )
         .await?,
         "large"
@@ -446,42 +424,37 @@ async fn final_release_preserves_unkeyed_fallbacks_and_subagent_isolation() -> l
     assert_eq!(
         selected(
             Arc::clone(&route),
-            build_req(
+            session_req(
                 vec![Message::text(Role::User, "follow-up child")],
                 Some("worker-1"),
                 true,
                 false
-            )
+            ),
         )
         .await?,
         "large"
     );
 
-    // Unidentifiable child (is_subagent = true, agent_id = None) with session_final = true
-    // must NOT evict root or worker-1.
-    let _ = selected(Arc::clone(&route), build_req(tool_only(), None, true, true)).await?;
+    // An unidentifiable child cannot clear the session family.
+    let _ = selected(
+        Arc::clone(&route),
+        session_req(tool_continuation(), None, true, true),
+    )
+    .await?;
     assert_eq!(
         selected(
             Arc::clone(&route),
-            build_req(tool_only(), None, false, false)
-        )
-        .await?,
-        "large"
-    );
-    assert_eq!(
-        selected(
-            Arc::clone(&route),
-            build_req(tool_only(), Some("worker-1"), true, false)
+            session_req(tool_continuation(), None, false, false)
         )
         .await?,
         "large"
     );
 
-    // Identified child closing clears only worker-1, keeping root intact.
+    // An identified session-final turn clears the whole session family, matching VGR and FallThrough.
     assert_eq!(
         selected(
             Arc::clone(&route),
-            build_req(tool_only(), Some("worker-1"), true, true)
+            session_req(tool_continuation(), Some("worker-1"), true, true)
         )
         .await?,
         "large"
@@ -489,38 +462,21 @@ async fn final_release_preserves_unkeyed_fallbacks_and_subagent_isolation() -> l
     assert_eq!(
         selected(
             Arc::clone(&route),
-            build_req(tool_only(), Some("worker-1"), true, false)
+            session_req(tool_continuation(), Some("worker-1"), true, false)
         )
         .await?,
         "small"
     );
     assert_eq!(
-        selected(
-            Arc::clone(&route),
-            build_req(tool_only(), None, false, false)
-        )
-        .await?,
-        "large"
-    );
-
-    // Root closing clears the root session.
-    assert_eq!(
-        selected(
-            Arc::clone(&route),
-            build_req(tool_only(), None, false, true)
-        )
-        .await?,
-        "large"
-    );
-    assert_eq!(
-        selected(route, build_req(tool_only(), None, false, false)).await?,
+        selected(route, session_req(tool_continuation(), None, false, false)).await?,
         "small"
     );
     Ok(())
 }
 
 #[tokio::test]
-async fn overlapping_session_turns_serialize_across_session_final() -> libsy::Result<()> {
+async fn overlapping_and_cancelled_session_turns_serialize_and_release_locks() -> libsy::Result<()>
+{
     struct GatedForward {
         entered_tx: Option<std::sync::mpsc::SyncSender<()>>,
         release_rx: Option<std::sync::mpsc::Receiver<()>>,
@@ -557,18 +513,11 @@ async fn overlapping_session_turns_serialize_across_session_final() -> libsy::Re
 
     let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
     let (release_tx, release_rx) = std::sync::mpsc::sync_channel(1);
-    let route: Arc<dyn Algorithm> = Arc::new(
-        PrefillRouterAlgo::from_forward(
-            target_set(),
-            GatedForward {
-                entered_tx: Some(entered_tx),
-                release_rx: Some(release_rx),
-            },
-        )
-        .map_err(|error| LibsyError::AlgorithmError {
-            message: error.to_string(),
-        })?,
-    );
+    let algo = build_prefill(GatedForward {
+        entered_tx: Some(entered_tx),
+        release_rx: Some(release_rx),
+    })?;
+    let route: Arc<dyn Algorithm> = Arc::clone(&algo) as _;
 
     let session_req = |messages: Vec<Message>, session_final: bool| Request {
         llm_request: LlmRequest {
@@ -583,23 +532,7 @@ async fn overlapping_session_turns_serialize_across_session_final() -> libsy::Re
             ..switchyard_protocol::Metadata::default()
         }),
     };
-    let continuation = || {
-        vec![
-            Message::text(Role::Assistant, "tool"),
-            Message::new(
-                Role::User,
-                vec![ContentBlock::ToolResult(ToolResult {
-                    tool_call_id: "c1".to_string(),
-                    content: vec![ContentBlock::Text {
-                        text: "done".to_string(),
-                    }],
-                    is_error: None,
-                })],
-            ),
-        ]
-    };
 
-    // Start slow Turn 1 ("follow-up" -> "large") and block inside forward().
     let slow_turn = tokio::spawn(selected(
         Arc::clone(&route),
         session_req(vec![Message::text(Role::User, "follow-up slow")], false),
@@ -608,29 +541,36 @@ async fn overlapping_session_turns_serialize_across_session_final() -> libsy::Re
         .await
         .expect("join");
 
-    // Start concurrent Turn 2 (session_final = true) while Turn 1 is still predicting.
+    // Waiters cancelled while queued must not leak registry entries when all turns finish.
+    let cancelled_waiter = tokio::spawn(selected(
+        Arc::clone(&route),
+        session_req(tool_continuation(), false),
+    ));
     let final_turn = tokio::spawn(selected(
         Arc::clone(&route),
-        session_req(continuation(), true),
+        session_req(tool_continuation(), true),
     ));
-    tokio::task::yield_now().await;
     assert!(
-        !final_turn.is_finished(),
-        "session_final turn must wait for earlier in-flight prediction on the same session"
+        tokio::time::timeout(std::time::Duration::from_millis(20), async {
+            while algo.active_session_locks() == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .is_ok()
     );
+    cancelled_waiter.abort();
+    let _ = cancelled_waiter.await;
 
-    // Release Turn 1: Turn 1 latches "large", then Turn 2 serves "large" and clears the session.
     release_tx.send(()).expect("release forward");
     assert_eq!(slow_turn.await.expect("slow join")?, "large");
     assert_eq!(final_turn.await.expect("final join")?, "large");
+    assert_eq!(algo.active_session_locks(), 0);
 
-    // Subsequent continuation sees clean state (Turn 1 did not write after finalization).
     assert_eq!(
-        selected(Arc::clone(&route), session_req(continuation(), false)).await?,
+        selected(Arc::clone(&route), session_req(tool_continuation(), false)).await?,
         "small"
     );
-
-    // Reusing the session ID for a new user turn retains "large" cleanly across continuations.
     assert_eq!(
         selected(
             Arc::clone(&route),
@@ -640,8 +580,9 @@ async fn overlapping_session_turns_serialize_across_session_final() -> libsy::Re
         "large"
     );
     assert_eq!(
-        selected(route, session_req(continuation(), false)).await?,
+        selected(route, session_req(tool_continuation(), false)).await?,
         "large"
     );
+    assert_eq!(algo.active_session_locks(), 0);
     Ok(())
 }

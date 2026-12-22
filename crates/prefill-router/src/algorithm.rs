@@ -12,7 +12,7 @@ use libsy::{
     AffinityRouter, Algorithm, Classifier, Driver, Event, LibsyError, Processor, RoutingOutcome,
     State,
 };
-use switchyard_protocol::{ContentBlock, LlmRequest, Message, ModelId, Request, Role};
+use switchyard_protocol::{ContentBlock, Message, ModelId, Request, Role};
 use tokio::sync::Mutex;
 
 use crate::{
@@ -90,17 +90,39 @@ pub struct PrefillRouterAlgo {
 struct SessionTurnGuard<'a> {
     locks: &'a std::sync::Mutex<HashMap<String, Arc<Mutex<()>>>>,
     session_id: String,
-    gate: Arc<Mutex<()>>,
+    gate: Option<Arc<Mutex<()>>>,
 }
 
 impl Drop for SessionTurnGuard<'_> {
     fn drop(&mut self) {
-        let mut locks = self.locks.lock().unwrap_or_else(|error| error.into_inner());
-        if let Some(existing) = locks.get(&self.session_id)
-            && Arc::ptr_eq(existing, &self.gate)
-            && Arc::strong_count(&self.gate) == 2
-        {
+        let mut locks = self
+            .locks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let last = match (self.gate.take(), locks.get(&self.session_id)) {
+            (Some(gate), Some(existing)) if Arc::ptr_eq(existing, &gate) => {
+                // Drop this guard's reference under the registry lock so concurrent
+                // droppers cannot both observe a count above one and leak the entry.
+                drop(gate);
+                Arc::strong_count(existing) == 1
+            }
+            _ => false,
+        };
+        if last {
             locks.remove(&self.session_id);
+        }
+    }
+}
+
+struct ReleaseSessionOnDrop<'a> {
+    affinity: &'a AffinityRouter,
+    session: Option<String>,
+}
+
+impl Drop for ReleaseSessionOnDrop<'_> {
+    fn drop(&mut self) {
+        if let Some(session) = self.session.take() {
+            self.affinity.release_session(&session);
         }
     }
 }
@@ -138,14 +160,22 @@ impl PrefillRouterAlgo {
             let mut locks = self
                 .session_locks
                 .lock()
-                .unwrap_or_else(|error| error.into_inner());
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             Arc::clone(locks.entry(session_id.clone()).or_default())
         };
         Some(SessionTurnGuard {
             locks: &self.session_locks,
             session_id,
-            gate,
+            gate: Some(gate),
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn active_session_locks(&self) -> usize {
+        self.session_locks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len()
     }
 }
 
@@ -192,24 +222,29 @@ impl Algorithm for PrefillRouterAlgo {
         request: Request,
     ) -> libsy::Result<RoutingOutcome> {
         let session_guard = self.session_gate(&request);
-        let _turn_lock = match &session_guard {
-            Some(guard) => Some(guard.gate.lock().await),
+        let _turn_lock = match session_guard.as_ref().and_then(|guard| guard.gate.as_ref()) {
+            Some(gate) => Some(gate.lock().await),
             None => None,
         };
         let ended = request
             .metadata
             .as_ref()
-            .is_some_and(|metadata| metadata.session_final == Some(true))
-            .then(|| Request {
-                llm_request: LlmRequest::default(),
-                raw_request: None,
-                metadata: request.metadata.clone(),
-            });
-        let result = self.route_inner(driver, request).await;
-        if let Some(ended) = &ended {
-            self.affinity.release_request(ended);
-        }
-        result
+            .filter(|metadata| {
+                metadata.session_final == Some(true)
+                    && (!metadata.is_subagent
+                        || metadata
+                            .agent_id
+                            .as_deref()
+                            .is_some_and(|id| !id.is_empty()))
+            })
+            .and_then(|metadata| metadata.session_id.as_deref())
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned);
+        let _release = ReleaseSessionOnDrop {
+            affinity: &self.affinity,
+            session: ended,
+        };
+        self.route_inner(driver, request).await
     }
 }
 

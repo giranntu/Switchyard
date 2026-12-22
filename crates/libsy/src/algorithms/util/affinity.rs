@@ -191,20 +191,6 @@ impl AffinityRouter {
             });
     }
 
-    /// Releases the assignment owned by a `session_final` `request`.
-    ///
-    /// A root request clears the session and its sub-agents; an identified child clears
-    /// only its own sub-agent entry; unkeyed and unidentifiable child requests clear nothing.
-    pub fn release_request(&self, request: &Request) {
-        match RoutingIdentity::from_request(request) {
-            Some(RoutingIdentity::Session(session)) => self.release_session(&session),
-            Some(identity @ RoutingIdentity::Subagent { .. }) => {
-                self.assignments.lock().remove(&identity);
-            }
-            Some(RoutingIdentity::MessageHash(_)) | None => {}
-        }
-    }
-
     /// Whether a decision for `model` should be retained.
     fn should_latch(&self, model: &str) -> bool {
         self.latch_only
@@ -696,6 +682,17 @@ mod tests {
             scores(&router, &mut state, &mut other_task)
                 .await?
                 .is_empty()
+        );
+
+        // An explicit session ID matching the hex message hash occupies a separate namespace.
+        let computed = first_user_message_hash(&first).ok_or("expected user message hash")?;
+        router.release_session(&computed);
+        assert_eq!(
+            scores(&router, &mut state, &mut follow_up)
+                .await?
+                .first()
+                .map(|score| score.target.as_str()),
+            Some("weak")
         );
         Ok(())
     }
