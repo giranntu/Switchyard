@@ -256,10 +256,10 @@ impl AdvisorGate {
         // re-arms it so a later eligible turn is reviewed instead of silently
         // passing through.
         let stall_key = stall_key(&request);
-        let stall = decision.fired.is_none()
-            && decision.stalled
-            && self.budget.try_mark_stall_fired(stall_key);
-        if decision.fired.is_none() && !stall {
+        let stall_latch = (decision.fired.is_none() && decision.stalled)
+            .then(|| self.budget.try_mark_stall_fired(stall_key))
+            .flatten();
+        if decision.fired.is_none() && stall_latch.is_none() {
             return Ok(RoutingOutcome::answered(
                 served_executor.clone(),
                 request,
@@ -267,8 +267,8 @@ impl AdvisorGate {
             ));
         }
         let Some(ticket) = self.budget.try_reserve(scope) else {
-            if stall {
-                self.budget.clear_stall_fired(stall_key);
+            if let Some(latch) = stall_latch {
+                self.budget.clear_stall_fired(stall_key, latch);
             }
             return Ok(RoutingOutcome::answered(
                 served_executor.clone(),
@@ -315,8 +315,9 @@ impl AdvisorGate {
                 ))
             }
             Ok(ConsultOutcome::Failed { reason }) => {
-                if self.budget.refund_failure(scope, ticket) && stall {
-                    self.budget.clear_stall_fired(stall_key);
+                self.budget.refund_failure(scope, ticket);
+                if let Some(latch) = stall_latch {
+                    self.budget.clear_stall_fired(stall_key, latch);
                 }
                 driver.set_evidence(serde_json::json!({
                     "source": "advisor",
@@ -331,8 +332,9 @@ impl AdvisorGate {
                 ))
             }
             Err(error) => {
-                if self.budget.refund_failure(scope, ticket) && stall {
-                    self.budget.clear_stall_fired(stall_key);
+                self.budget.refund_failure(scope, ticket);
+                if let Some(latch) = stall_latch {
+                    self.budget.clear_stall_fired(stall_key, latch);
                 }
                 Err(error)
             }

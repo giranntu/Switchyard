@@ -1622,3 +1622,112 @@ async fn late_failed_review_after_finalization_does_not_refund_reused_scope_budg
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn failed_stall_consult_releases_provisional_latch_after_scope_eviction() -> crate::Result<()>
+{
+    let algorithm = gate(AdvisorGateConfig {
+        gate_stall_turns: 1,
+        max_reviews: 2,
+        fail_open: false,
+        ..AdvisorGateConfig::default()
+    });
+    let old_entered = Arc::new(tokio::sync::Notify::new());
+    let release_old = Arc::new(tokio::sync::Notify::new());
+    let fail_first = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let advisor_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+    let stalled_req = |session_id: &str, session_final: bool| Request {
+        llm_request: LlmRequest {
+            model: Some("auto".to_string()),
+            messages: vec![
+                Message::text(Role::User, "same opening prompt"),
+                Message::text(Role::Assistant, "step 1"),
+            ],
+            ..LlmRequest::default()
+        },
+        raw_request: None,
+        metadata: Some(switchyard_protocol::Metadata {
+            session_id: Some(session_id.to_string()),
+            session_final: Some(session_final),
+            ..switchyard_protocol::Metadata::default()
+        }),
+    };
+
+    let serve_peer = |old_entered: Arc<tokio::sync::Notify>,
+                      release_old: Arc<tokio::sync::Notify>,
+                      fail_first: Arc<std::sync::atomic::AtomicBool>,
+                      advisor_calls: Arc<std::sync::atomic::AtomicUsize>| {
+        move |model: ModelId, _req: Request| {
+            let old_entered = Arc::clone(&old_entered);
+            let release_old = Arc::clone(&release_old);
+            let fail_first = Arc::clone(&fail_first);
+            let advisor_calls = Arc::clone(&advisor_calls);
+            Box::pin(async move {
+                if model.as_str() == ADVISOR {
+                    advisor_calls.fetch_add(1, Ordering::SeqCst);
+                    if fail_first.swap(false, Ordering::SeqCst) {
+                        old_entered.notify_waiters();
+                        release_old.notified().await;
+                        return Err(LlmClientError::General("advisor down".to_string()));
+                    }
+                    return Ok(reply("APPROVE"));
+                }
+                Ok(tool_call_turn())
+            })
+                as futures::future::BoxFuture<
+                    'static,
+                    std::result::Result<Response, LlmClientError>,
+                >
+        }
+    };
+
+    let first = tokio::spawn(test_drive(
+        Arc::clone(&algorithm),
+        stalled_req("s-evicted", false),
+        serve_peer(
+            Arc::clone(&old_entered),
+            Arc::clone(&release_old),
+            Arc::clone(&fail_first),
+            Arc::clone(&advisor_calls),
+        ),
+    ));
+    old_entered.notified().await;
+    assert_eq!(advisor_calls.load(Ordering::SeqCst), 1);
+
+    // Finalizing "s-evicted" evicts its scope while the stall consult is still in flight.
+    test_drive(
+        Arc::clone(&algorithm),
+        stalled_req("s-evicted", true),
+        serve_peer(
+            Arc::clone(&old_entered),
+            Arc::clone(&release_old),
+            Arc::clone(&fail_first),
+            Arc::clone(&advisor_calls),
+        ),
+    )
+    .await?;
+
+    // When the stalled consult fails after scope eviction, its provisional stall latch must
+    // still clear so a subsequent stalled turn is reviewed rather than bypassed.
+    release_old.notify_waiters();
+    assert!(first.await.expect("first task joined").is_err());
+
+    test_drive(
+        algorithm,
+        stalled_req("s-fresh", false),
+        serve_peer(
+            old_entered,
+            release_old,
+            fail_first,
+            Arc::clone(&advisor_calls),
+        ),
+    )
+    .await?;
+    assert_eq!(
+        advisor_calls.load(Ordering::SeqCst),
+        2,
+        "failed stall consult must release its provisional latch even after scope eviction"
+    );
+    Ok(())
+}

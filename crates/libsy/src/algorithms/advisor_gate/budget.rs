@@ -32,6 +32,10 @@ pub(super) enum ScopeKey {
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(super) struct ReservationId(u64);
 
+/// Token identifying one provisional stall-checkpoint claim.
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(super) struct StallLatch(u64);
+
 /// Per-scope review ledger.
 #[derive(Default)]
 struct ScopeState {
@@ -52,7 +56,7 @@ impl ScopeState {
 #[derive(Default)]
 struct GateState {
     scopes: HashMap<ScopeKey, ScopeState>,
-    stall_fired: HashSet<u64>,
+    stall_fired: HashMap<u64, StallLatch>,
     next_reservation_id: u64,
 }
 
@@ -149,26 +153,32 @@ impl ReviewBudget {
         self.state.lock().scopes.remove(scope);
     }
 
-    /// Atomically latches the stall checkpoint for a conversation key; true
-    /// only for the call that set the latch.
-    pub(super) fn try_mark_stall_fired(&self, key: u64) -> bool {
+    /// Atomically latches the stall checkpoint for a conversation key; returns
+    /// a [`StallLatch`] token only to the call that claimed the latch.
+    pub(super) fn try_mark_stall_fired(&self, key: u64) -> Option<StallLatch> {
         let mut state = self.state.lock();
-        if state.stall_fired.contains(&key) {
-            return false;
+        if state.stall_fired.contains_key(&key) {
+            return None;
         }
         if state.stall_fired.len() >= MAX_TRACKED_SCOPES {
-            let drop = state.stall_fired.iter().next().copied();
-            if let Some(key) = drop {
-                state.stall_fired.remove(&key);
+            let drop = state.stall_fired.keys().next().copied();
+            if let Some(evicted) = drop {
+                state.stall_fired.remove(&evicted);
             }
         }
-        state.stall_fired.insert(key)
+        let latch = StallLatch(state.next_reservation_id);
+        state.next_reservation_id = state.next_reservation_id.wrapping_add(1);
+        state.stall_fired.insert(key, latch);
+        Some(latch)
     }
 
-    /// Re-arms the stall checkpoint for a conversation key after a review
-    /// that was reserved but never completed (the budget was refunded).
-    pub(super) fn clear_stall_fired(&self, key: u64) {
-        self.state.lock().stall_fired.remove(&key);
+    /// Re-arms the stall checkpoint when `latch` still owns `key`, without
+    /// clearing a replacement latch claimed after capacity eviction.
+    pub(super) fn clear_stall_fired(&self, key: u64, latch: StallLatch) {
+        let mut state = self.state.lock();
+        if state.stall_fired.get(&key) == Some(&latch) {
+            state.stall_fired.remove(&key);
+        }
     }
 }
 
@@ -271,17 +281,24 @@ mod tests {
     #[test]
     fn the_stall_latch_admits_one_caller_per_key() {
         let budget = ReviewBudget::new(1);
-        assert!(budget.try_mark_stall_fired(7));
-        assert!(!budget.try_mark_stall_fired(7));
-        assert!(budget.try_mark_stall_fired(8));
+        assert!(budget.try_mark_stall_fired(7).is_some());
+        assert!(budget.try_mark_stall_fired(7).is_none());
+        assert!(budget.try_mark_stall_fired(8).is_some());
     }
 
     #[test]
-    fn clearing_the_stall_latch_readmits_the_key() {
+    fn clearing_the_stall_latch_readmits_the_key_only_for_matching_token() {
         let budget = ReviewBudget::new(1);
-        assert!(budget.try_mark_stall_fired(7));
-        budget.clear_stall_fired(7);
-        assert!(budget.try_mark_stall_fired(7));
-        assert!(!budget.try_mark_stall_fired(7));
+        let first = budget.try_mark_stall_fired(7).expect("claimed");
+        budget.evict_scope(&scope());
+        budget.clear_stall_fired(7, first);
+        let replacement = budget.try_mark_stall_fired(7).expect("re-armed");
+        assert!(budget.try_mark_stall_fired(7).is_none());
+
+        // Stale latch token cannot clear a replacement claim.
+        budget.clear_stall_fired(7, first);
+        assert!(budget.try_mark_stall_fired(7).is_none());
+        budget.clear_stall_fired(7, replacement);
+        assert!(budget.try_mark_stall_fired(7).is_some());
     }
 }
