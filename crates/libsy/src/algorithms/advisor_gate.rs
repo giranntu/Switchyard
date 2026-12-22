@@ -198,6 +198,7 @@ impl AdvisorGate {
         driver: &Driver,
         request: Request,
         scope: &ScopeKey,
+        final_fence: Option<&budget::FinalFence>,
     ) -> Result<RoutingOutcome> {
         let executor_models = driver.models_for(&Category::Efficient).to_vec();
         let executor = executor_models
@@ -272,7 +273,7 @@ impl AdvisorGate {
                 turn.into_response(),
             ));
         }
-        let Some(ticket) = self.budget.try_reserve(scope) else {
+        let Some(ticket) = self.budget.try_reserve_for_turn(scope, final_fence) else {
             return Ok(RoutingOutcome::answered(
                 served_executor.clone(),
                 request,
@@ -585,13 +586,13 @@ impl Drop for ReviewGuard<'_> {
 struct EvictScopeOnDrop<'a> {
     budget: &'a budget::ReviewBudget,
     scope: ScopeKey,
-    generation: Option<budget::ScopeGeneration>,
+    fence: Option<budget::FinalFence>,
 }
 
 impl Drop for EvictScopeOnDrop<'_> {
     fn drop(&mut self) {
-        if let Some(generation) = self.generation.take() {
-            self.budget.evict_scope_generation(&self.scope, generation);
+        if let Some(fence) = self.fence.take() {
+            self.budget.finish_final_fence(&self.scope, &fence);
         }
     }
 }
@@ -609,12 +610,14 @@ impl Algorithm for AdvisorGate {
             .as_ref()
             .and_then(|metadata| metadata.session_final)
             == Some(true);
-        let _evict = session_final.then(|| EvictScopeOnDrop {
+        let evict = session_final.then(|| EvictScopeOnDrop {
             budget: &self.budget,
-            generation: self.budget.snapshot_generation(&scope),
+            fence: self.budget.begin_final_fence(&scope),
             scope: scope.clone(),
         });
-        self.route_inner(&driver, request, &scope).await
+        let final_fence = evict.as_ref().and_then(|guard| guard.fence.as_ref());
+        self.route_inner(&driver, request, &scope, final_fence)
+            .await
     }
 }
 
