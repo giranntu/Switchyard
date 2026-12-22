@@ -21,8 +21,9 @@ pub struct TargetPool {
 impl TargetPool {
     /// Creates a target pool ordered from efficient (`0.0`) to capable (`1.0`).
     ///
-    /// Pass an empty `positions` vector to split `[0.0, 1.0]` into equal `1 / N`
-    /// bands so every target has the same clear width at any threshold.
+    /// Each target must appear once. Pass an empty `positions` vector to split
+    /// `[0.0, 1.0]` into equal `1 / N` bands so every target has the same clear
+    /// width at any threshold.
     pub fn new(targets: Vec<ModelId>, positions: Vec<f64>) -> Result<Self> {
         if targets.is_empty() {
             return Err(LibsyError::NoTargets);
@@ -35,7 +36,7 @@ impl TargetPool {
         let mut seen = HashSet::with_capacity(targets.len());
         if let Some(duplicate) = targets.iter().find(|target| !seen.insert(*target)) {
             return Err(LibsyError::AlgorithmError {
-                message: format!("pool targets must be unique, {duplicate} is repeated"),
+                message: format!("duplicate pool target: {duplicate}"),
             });
         }
         let (anchors, boundaries) = if positions.is_empty() {
@@ -471,11 +472,9 @@ mod tests {
     #[test]
     fn rejects_duplicate_pool_targets() {
         let error = TargetPool::new(ids(&["weak", "mid", "mid", "strong"]), vec![])
-            .expect_err("duplicate target rejected");
+            .expect_err("duplicate pool target");
         assert!(
-            error
-                .to_string()
-                .contains("pool targets must be unique, mid is repeated"),
+            error.to_string().contains("duplicate pool target: mid"),
             "{error}"
         );
     }
