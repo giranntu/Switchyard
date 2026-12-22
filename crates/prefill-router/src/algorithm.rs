@@ -3,15 +3,11 @@
 
 //! libsy adapter for checkpoint-backed prefill routing.
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use libsy::{
-    AffinityRouter, Algorithm, Classifier, Driver, Event, LibsyError, Processor, RoutingOutcome,
-    State,
-};
+use libsy::{AffinityRouter, Algorithm, Classifier, Driver, LibsyError, RoutingOutcome, State};
 use switchyard_protocol::{ContentBlock, Message, ModelId, Request, Role};
 use tokio::sync::Mutex;
 
@@ -84,34 +80,6 @@ pub struct PrefillRouterAlgo {
     targets: Vec<ModelId>,
     default_target: ModelId,
     affinity: AffinityRouter,
-    session_locks: std::sync::Mutex<HashMap<String, Arc<Mutex<()>>>>,
-}
-
-struct SessionTurnGuard<'a> {
-    locks: &'a std::sync::Mutex<HashMap<String, Arc<Mutex<()>>>>,
-    session_id: String,
-    gate: Option<Arc<Mutex<()>>>,
-}
-
-impl Drop for SessionTurnGuard<'_> {
-    fn drop(&mut self) {
-        let mut locks = self
-            .locks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let last = match (self.gate.take(), locks.get(&self.session_id)) {
-            (Some(gate), Some(existing)) if Arc::ptr_eq(existing, &gate) => {
-                // Drop this guard's reference under the registry lock so concurrent
-                // droppers cannot both observe a count above one and leak the entry.
-                drop(gate);
-                Arc::strong_count(existing) == 1
-            }
-            _ => false,
-        };
-        if last {
-            locks.remove(&self.session_id);
-        }
-    }
 }
 
 struct ReleaseSessionOnDrop<'a> {
@@ -145,37 +113,7 @@ impl PrefillRouterAlgo {
             affinity: AffinityRouter::new()
                 .with_message_hash_fallback()
                 .with_release_on_user_turn(),
-            session_locks: std::sync::Mutex::new(HashMap::new()),
         })
-    }
-
-    fn session_gate(&self, request: &Request) -> Option<SessionTurnGuard<'_>> {
-        let session_id = request
-            .metadata
-            .as_ref()
-            .and_then(|metadata| metadata.session_id.as_deref())
-            .filter(|id| !id.is_empty())?
-            .to_string();
-        let gate = {
-            let mut locks = self
-                .session_locks
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            Arc::clone(locks.entry(session_id.clone()).or_default())
-        };
-        Some(SessionTurnGuard {
-            locks: &self.session_locks,
-            session_id,
-            gate: Some(gate),
-        })
-    }
-
-    #[cfg(test)]
-    pub(crate) fn active_session_locks(&self) -> usize {
-        self.session_locks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .len()
     }
 }
 
@@ -221,11 +159,7 @@ impl Algorithm for PrefillRouterAlgo {
         driver: Driver,
         request: Request,
     ) -> libsy::Result<RoutingOutcome> {
-        let session_guard = self.session_gate(&request);
-        let _turn_lock = match session_guard.as_ref().and_then(|guard| guard.gate.as_ref()) {
-            Some(gate) => Some(gate.lock().await),
-            None => None,
-        };
+        let observed_epoch = self.affinity.current_epoch();
         let ended = request
             .metadata
             .as_ref()
@@ -244,7 +178,7 @@ impl Algorithm for PrefillRouterAlgo {
             affinity: &self.affinity,
             session: ended,
         };
-        self.route_inner(driver, request).await
+        self.route_inner(driver, request, observed_epoch).await
     }
 }
 
@@ -253,6 +187,7 @@ impl PrefillRouterAlgo {
         &self,
         driver: Driver,
         mut request: Request,
+        observed_epoch: u64,
     ) -> libsy::Result<RoutingOutcome> {
         let mut state = State::default();
         if let Some(target) = self
@@ -303,18 +238,8 @@ impl PrefillRouterAlgo {
                 self.default_target.clone()
             }
         };
-        let mut state = State::default();
         self.affinity
-            .process(
-                &mut state,
-                Event::Decision {
-                    request: &mut request,
-                    selected_model_id: &target,
-                    category: None,
-                    driver: &driver,
-                },
-            )
-            .await?;
+            .record_decision_at_epoch(&request, &target, None, observed_epoch);
         tracing::info!(target = %target, "prefill router selected target");
         Ok(RoutingOutcome::route_to(
             target.clone(),

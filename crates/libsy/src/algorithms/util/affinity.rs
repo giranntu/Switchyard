@@ -139,6 +139,8 @@ pub struct AffinityRouter {
     /// Held on the instance so the two roles share one process-local map through a
     /// single registered [`Arc`](std::sync::Arc); bounded by [`MAX_ASSIGNMENTS`].
     assignments: Mutex<HashMap<RoutingIdentity, (ModelId, Option<Category>)>>,
+    /// Monotonic retirement clock and per-session watermarks blocking late pre-final writes.
+    retired_epochs: Mutex<(u64, HashMap<String, u64>)>,
     /// Whether the "no identity to key on" warning has already been emitted.
     unkeyed_warning_emitted: AtomicBool,
 }
@@ -179,16 +181,62 @@ impl AffinityRouter {
         self
     }
 
-    /// Drops the assignments retained for `session`, including its sub-agents'.
+    /// Snapshots the monotonic retirement clock before an asynchronous routing decision begins.
+    pub fn current_epoch(&self) -> u64 {
+        self.retired_epochs.lock().0
+    }
+
+    /// Drops the assignments retained for `session`, including its sub-agents', and advances
+    /// the session's retirement epoch so earlier in-flight turns cannot restore stale state.
     pub fn release_session(&self, session: &str) {
-        self.assignments
-            .lock()
-            .retain(|identity, _| match identity {
-                RoutingIdentity::Session(id) | RoutingIdentity::Subagent { session: id, .. } => {
-                    id != session
-                }
-                RoutingIdentity::MessageHash(_) => true,
-            });
+        let mut retired = self.retired_epochs.lock();
+        let mut assignments = self.assignments.lock();
+        assignments.retain(|identity, _| match identity {
+            RoutingIdentity::Session(id) | RoutingIdentity::Subagent { session: id, .. } => {
+                id != session
+            }
+            RoutingIdentity::MessageHash(_) => true,
+        });
+        if retired.1.len() >= MAX_ASSIGNMENTS
+            && !retired.1.contains_key(session)
+            && let Some(oldest) = retired
+                .1
+                .iter()
+                .min_by_key(|(_, epoch)| *epoch)
+                .map(|(key, _)| key.clone())
+        {
+            retired.1.remove(&oldest);
+        }
+        retired.0 = retired.0.wrapping_add(1);
+        let epoch = retired.0;
+        retired.1.insert(session.to_string(), epoch);
+    }
+
+    /// Atomically records a decision unless `release_session` retired the session after `observed_epoch`.
+    pub fn record_decision_at_epoch(
+        &self,
+        request: &Request,
+        selected_model_id: &ModelId,
+        category: Option<Category>,
+        observed_epoch: u64,
+    ) {
+        let Some(key) = self.affinity_key(request) else {
+            return;
+        };
+        let retired = self.retired_epochs.lock();
+        if let RoutingIdentity::Session(id) | RoutingIdentity::Subagent { session: id, .. } = &key
+            && retired.1.get(id).copied().unwrap_or(0) > observed_epoch
+        {
+            return;
+        }
+        let mut assignments = self.assignments.lock();
+        let writable = self.release_on_user_turn || !assignments.contains_key(&key);
+        if self.should_latch(selected_model_id) && writable {
+            evict_if_full(&mut assignments, &key);
+            assignments.insert(key, (selected_model_id.clone(), category));
+        } else if self.release_on_user_turn && starts_user_turn(request) {
+            assignments.remove(&key);
+        }
     }
 
     /// Whether a decision for `model` should be retained.

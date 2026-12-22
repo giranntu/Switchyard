@@ -327,7 +327,6 @@ async fn session_final_serves_retained_target_then_releases_session_assignment()
         "small"
     );
     assert_eq!(calls.load(Ordering::Relaxed), 1);
-    assert_eq!(algo.active_session_locks(), 0);
     Ok(())
 }
 
@@ -475,8 +474,9 @@ async fn unkeyed_final_preserves_message_affinity_and_unidentified_child_cannot_
 }
 
 #[tokio::test]
-async fn overlapping_and_cancelled_session_turns_serialize_and_release_locks() -> libsy::Result<()>
-{
+async fn cancelled_queued_session_final_retires_session_despite_slow_turn() -> libsy::Result<()> {
+    use std::task::Poll;
+
     struct GatedForward {
         entered_tx: Option<std::sync::mpsc::SyncSender<()>>,
         release_rx: Option<std::sync::mpsc::Receiver<()>>,
@@ -533,6 +533,7 @@ async fn overlapping_and_cancelled_session_turns_serialize_and_release_locks() -
         }),
     };
 
+    // Slow non-final turn holds `self.router` inside `forward()`.
     let slow_turn = tokio::spawn(selected(
         Arc::clone(&route),
         session_req(vec![Message::text(Role::User, "follow-up slow")], false),
@@ -541,36 +542,35 @@ async fn overlapping_and_cancelled_session_turns_serialize_and_release_locks() -
         .await
         .expect("join");
 
-    // Waiters cancelled while queued must not leak registry entries when all turns finish.
-    let cancelled_waiter = tokio::spawn(selected(
-        Arc::clone(&route),
-        session_req(tool_continuation(), false),
-    ));
-    let final_turn = tokio::spawn(selected(
-        Arc::clone(&route),
-        session_req(tool_continuation(), true),
-    ));
-    assert!(
-        tokio::time::timeout(std::time::Duration::from_millis(20), async {
-            while algo.active_session_locks() == 0 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .is_ok()
-    );
-    cancelled_waiter.abort();
-    let _ = cancelled_waiter.await;
+    // Poll `queued_final` and yield once so the spawned `run_stream` task enters `route`,
+    // arms `ReleaseSessionOnDrop`, and parks on `self.router.lock_owned().await`; then drop
+    // the stream and yield once so Tokio aborts the parked task while `slow_turn` is still
+    // blocked inside `forward()`.
+    {
+        let mut queued_final = Box::pin(selected(
+            Arc::clone(&route),
+            session_req(vec![Message::text(Role::User, "follow-up close")], true),
+        ));
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(matches!(
+            std::future::Future::poll(queued_final.as_mut(), &mut cx),
+            Poll::Pending
+        ));
+        tokio::task::yield_now().await;
+    }
+    tokio::task::yield_now().await;
 
+    // Release the slow turn: it completes its own response ("large"), but epoch fencing
+    // blocks its stale decision from restoring affinity for the finalized session.
     release_tx.send(()).expect("release forward");
     assert_eq!(slow_turn.await.expect("slow join")?, "large");
-    assert_eq!(final_turn.await.expect("final join")?, "large");
-    assert_eq!(algo.active_session_locks(), 0);
 
     assert_eq!(
         selected(Arc::clone(&route), session_req(tool_continuation(), false)).await?,
         "small"
     );
+
+    // A replacement session reusing `sess-overlap` snapshots the new epoch and retains cleanly.
     assert_eq!(
         selected(
             Arc::clone(&route),
@@ -583,6 +583,5 @@ async fn overlapping_and_cancelled_session_turns_serialize_and_release_locks() -
         selected(route, session_req(tool_continuation(), false)).await?,
         "large"
     );
-    assert_eq!(algo.active_session_locks(), 0);
     Ok(())
 }
