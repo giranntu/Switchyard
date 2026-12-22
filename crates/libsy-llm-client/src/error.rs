@@ -25,12 +25,19 @@ where
     F: Fn(&Value) -> bool,
 {
     if let Ok(value) = serde_json::from_str::<Value>(body) {
-        if structured_check(&value) {
-            return true;
-        }
         let error = value.get("error").or_else(|| {
             (value.get("object").and_then(Value::as_str) == Some("error")).then_some(&value)
         });
+        if error
+            .and_then(|err| err.get("code"))
+            .and_then(Value::as_str)
+            == Some("content_policy_violation")
+        {
+            return false;
+        }
+        if structured_check(&value) {
+            return true;
+        }
         return error
             .and_then(|err| err.get("message"))
             .and_then(Value::as_str)

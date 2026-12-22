@@ -519,18 +519,19 @@ impl TranslatingLlmClient {
         let result = self
             .send_with_retries(&url, backend, &body, metadata, target_name, streaming)
             .await;
-        // Keep quota failures request-local when forwarding auth or returning 429 to callers.
+        // Keep quota and attachment rejections request-local so caller-specific errors
+        // cannot cool down a healthy shared target.
         if let Some(until) = unavailable_until
-            && let Err(error) = &result
-            && is_transient_failure(error)
+            && let Err(failure) = &result
+            && failure.is_retryable()
             && !((backend.is_forwarding_auth() || !self.is_rate_limit_cooldown_enabled)
-                && matches!(error, LlmClientError::UpstreamHttp { status, .. } if *status == StatusCode::TOO_MANY_REQUESTS))
+                && failure.status == Some(StatusCode::TOO_MANY_REQUESTS))
         {
             let deadline = duration_millis(self.cooldown_epoch.elapsed().saturating_add(cooldown));
             until.fetch_max(deadline, Ordering::Relaxed);
         }
         // Let cooldown expire naturally; a successful in-flight call may overlap a newer failure.
-        result
+        result.map_err(|failure| failure.error)
     }
 
     // Sends the encoded body, retrying retryable failures within the backend's retry budget.
@@ -542,7 +543,7 @@ impl TranslatingLlmClient {
         metadata: Option<&Metadata>,
         target_name: &ModelId,
         streaming: bool,
-    ) -> Result<EncodedResponse> {
+    ) -> std::result::Result<EncodedResponse, AttemptFailure> {
         let max_retries = u64::from(backend.max_retries());
         let max_attempts = max_retries
             + 1
@@ -570,7 +571,11 @@ impl TranslatingLlmClient {
             if let Some((at, timeout)) = expires_at
                 && tokio::time::Instant::now() >= at
             {
-                return Err(deadline_error(timeout));
+                return Err(AttemptFailure::non_upstream(
+                    deadline_error(timeout),
+                    None,
+                    None,
+                ));
             }
             let span = tracing::debug_span!(
                 target: "libsy",
@@ -595,7 +600,11 @@ impl TranslatingLlmClient {
                     }
                     span.record("outcome", "error");
                     span.record("will_retry", false);
-                    return Err(deadline_error(timeout));
+                    return Err(AttemptFailure::non_upstream(
+                        deadline_error(timeout),
+                        None,
+                        None,
+                    ));
                 }
                 result = async {
                     attempt_started = true;
@@ -637,7 +646,7 @@ impl TranslatingLlmClient {
                     }
                     span.record("will_retry", will_retry);
                     if !will_retry {
-                        return Err(failure.error);
+                        return Err(failure);
                     }
 
                     if retry_without_template {
@@ -654,7 +663,13 @@ impl TranslatingLlmClient {
                     drop(span);
                     tokio::select! {
                         biased;
-                        timeout = &mut deadline => return Err(deadline_error(timeout)),
+                        timeout = &mut deadline => {
+                            return Err(AttemptFailure::non_upstream(
+                                deadline_error(timeout),
+                                None,
+                                None,
+                            ));
+                        }
                         _ = tokio::time::sleep(delay) => {}
                     }
                     attempt += 1;
@@ -1581,6 +1596,28 @@ fn is_forwardable_header(name: &str, headers: &HeaderMap) -> bool {
         })
 }
 
+fn disambiguate_redacted_key(
+    base: String,
+    reserved: &std::collections::HashSet<String>,
+    existing: &serde_json::Map<String, Value>,
+) -> String {
+    if !reserved.contains(&base) && !existing.contains_key(&base) {
+        return base;
+    }
+    let mut suffix = 2usize;
+    loop {
+        let candidate = if base == "[REDACTED]" {
+            format!("[REDACTED_{suffix}]")
+        } else {
+            format!("{base}_{suffix}")
+        };
+        if !reserved.contains(&candidate) && !existing.contains_key(&candidate) {
+            return candidate;
+        }
+        suffix += 1;
+    }
+}
+
 fn redact_json_value(value: &mut Value, secrets: &[&str]) {
     match value {
         Value::String(text) => {
@@ -1590,6 +1627,12 @@ fn redact_json_value(value: &mut Value, secrets: &[&str]) {
                 }
             }
         }
+        Value::Number(num) => {
+            let rendered = num.to_string();
+            if secrets.contains(&rendered.as_str()) {
+                *value = Value::String("[REDACTED]".to_string());
+            }
+        }
         Value::Array(items) => {
             for item in items {
                 redact_json_value(item, secrets);
@@ -1597,17 +1640,32 @@ fn redact_json_value(value: &mut Value, secrets: &[&str]) {
         }
         Value::Object(map) => {
             let entries: Vec<(String, Value)> = std::mem::take(map).into_iter().collect();
-            for (mut key, mut val) in entries {
+            let mut prepared = Vec::with_capacity(entries.len());
+            let mut reserved = std::collections::HashSet::with_capacity(entries.len());
+            for (orig_key, mut val) in entries {
+                let mut key = orig_key.clone();
                 for secret in secrets {
                     if key.contains(secret) {
                         key = key.replace(secret, "[REDACTED]");
                     }
                 }
+                let was_redacted = key != orig_key;
+                if !was_redacted {
+                    reserved.insert(key.clone());
+                }
                 redact_json_value(&mut val, secrets);
-                map.insert(key, val);
+                prepared.push((was_redacted, key, val));
+            }
+            for (was_redacted, key, val) in prepared {
+                let final_key = if was_redacted {
+                    disambiguate_redacted_key(key, &reserved, map)
+                } else {
+                    key
+                };
+                map.insert(final_key, val);
             }
         }
-        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+        Value::Null | Value::Bool(_) => {}
     }
 }
 
@@ -4834,6 +4892,144 @@ mod tests {
         assert_eq!(calls.len(), 2);
         let second_body: Value = serde_json::from_slice(&calls[1].body)?;
         assert!(second_body.get("chat_template_kwargs").is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn forward_auth_preserves_colliding_redacted_keys_scrubs_numeric_echo_and_protects_policy_and_cooldown()
+    -> std::result::Result<(), Box<dyn Error + Sync + Send + 'static>> {
+        // 1. Colliding redacted JSON keys + echoed numeric credential preserve all values.
+        let mut headers = http::HeaderMap::new();
+        headers.insert("x-k1", http::HeaderValue::from_static("message"));
+        headers.insert("x-k2", http::HeaderValue::from_static("type"));
+        headers.insert("x-pin", http::HeaderValue::from_static("84920411"));
+        let meta = Metadata {
+            http_headers: Some(headers),
+            ..Metadata::default()
+        };
+        let raw_json = json!({
+            "error": {
+                "[REDACTED]": "existing-marker",
+                "message": "bad input",
+                "type": "invalid_request_error",
+                "echoed_pin": 84920411,
+                "code": 400,
+            }
+        })
+        .to_string();
+        let scrubbed: Value =
+            serde_json::from_str(&redact_forwarded_headers(raw_json, Some(&meta), true))?;
+        let obj = scrubbed["error"]
+            .as_object()
+            .ok_or("missing error object")?;
+        assert_eq!(obj.get("[REDACTED]"), Some(&json!("existing-marker")));
+        assert_eq!(obj.get("[REDACTED_2]"), Some(&json!("bad input")));
+        assert_eq!(
+            obj.get("[REDACTED_3]"),
+            Some(&json!("invalid_request_error"))
+        );
+        assert_eq!(obj.get("echoed_pin"), Some(&json!("[REDACTED]")));
+        assert_eq!(obj.get("code"), Some(&json!(400)));
+
+        // 2. Explicit content_policy_violation mentioning "context window" stays UpstreamHttp.
+        let policy_server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+                "error": {
+                    "code": "content_policy_violation",
+                    "message": "request blocked by content policy for context window input",
+                }
+            })))
+            .mount(&policy_server)
+            .await;
+        let mut policy_backend = config_with_retries(&format!("{}/v1", policy_server.uri()), 0);
+        policy_backend.forward_auth = true;
+        let policy_client = TranslatingLlmClient::new(&[ModelConfig::new(
+            "gpt",
+            Backend::OpenAiChat(policy_backend),
+            None,
+        )])?;
+        let mut policy_headers = http::HeaderMap::new();
+        policy_headers.insert("x-note", http::HeaderValue::from_static("context window"));
+        let policy_err = policy_client
+            .call_rewrite_model(
+                wire_request(
+                    json!({"model": "gpt", "messages": [{"role": "user", "content": "hi"}]}),
+                    Some(policy_headers),
+                    WireFormat::OpenAiChat,
+                )?,
+                Some(&ModelId::from("gpt")),
+            )
+            .await
+            .err()
+            .expect("policy denial must fail");
+        assert!(matches!(
+            policy_err,
+            LlmClientError::UpstreamHttp {
+                status: StatusCode::BAD_REQUEST,
+                ..
+            }
+        ));
+
+        // 3. Redacted HTTP 500 attachment rejection neither retries nor cools down the target.
+        let media_server = MockServer::start().await;
+        let seen = Arc::new(AtomicUsize::new(0));
+        let seen_clone = Arc::clone(&seen);
+        Mock::given(method("POST"))
+            .respond_with(move |_req: &wiremock::Request| {
+                if seen_clone.fetch_add(1, Ordering::SeqCst) == 0 {
+                    ResponseTemplate::new(500).set_body_json(json!({
+                        "error": {
+                            "message": "cannot make GET request to image URL",
+                            "type": "server_error",
+                        }
+                    }))
+                } else {
+                    chat_success_response()
+                }
+            })
+            .mount(&media_server)
+            .await;
+        let media_backend = HttpBackendConfig {
+            forward_auth: true,
+            failure_cooldown: Duration::from_secs(60),
+            ..config_with_retries(&format!("{}/v1", media_server.uri()), 2)
+        };
+        let media_client = TranslatingLlmClient::new(&[ModelConfig::new(
+            "gpt",
+            Backend::OpenAiChat(media_backend),
+            None,
+        )])?;
+        let mut media_headers = http::HeaderMap::new();
+        media_headers.insert("x-echo", http::HeaderValue::from_static("image"));
+        let media_err = media_client
+            .call_rewrite_model(
+                wire_request(
+                    json!({"model": "gpt", "messages": [{"role": "user", "content": "check"}]}),
+                    Some(media_headers),
+                    WireFormat::OpenAiChat,
+                )?,
+                Some(&ModelId::from("gpt")),
+            )
+            .await
+            .err()
+            .expect("attachment rejection must fail without retry");
+        assert!(matches!(
+            media_err,
+            LlmClientError::UpstreamHttp {
+                status: StatusCode::INTERNAL_SERVER_ERROR,
+                ..
+            }
+        ));
+        assert_eq!(seen.load(Ordering::SeqCst), 1);
+
+        let healthy = media_client
+            .call_rewrite_model(request_for(Some("gpt"), false), None)
+            .await?;
+        assert_eq!(
+            completion_text(&healthy.llm_response.into_agg().await?),
+            "recovered"
+        );
         Ok(())
     }
 }
