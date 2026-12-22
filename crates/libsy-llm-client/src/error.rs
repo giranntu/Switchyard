@@ -101,4 +101,10 @@ mod tests {
         let body = r#"{"error":{"message":"rate limit exceeded"}}"#;
         assert!(!is_overflow_body(body, never, PHRASES));
     }
+
+    #[test]
+    fn policy_denial_is_not_context_overflow() {
+        let body = r#"{"error":{"code":"content_policy_violation","message":"blocked for context window"}}"#;
+        assert!(!is_overflow_body(body, never, PHRASES));
+    }
 }

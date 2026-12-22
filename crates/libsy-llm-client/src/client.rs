@@ -519,19 +519,38 @@ impl TranslatingLlmClient {
         let result = self
             .send_with_retries(&url, backend, &body, metadata, target_name, streaming)
             .await;
-        // Keep quota and attachment rejections request-local so caller-specific errors
-        // cannot cool down a healthy shared target.
+        // Classify retry and cooldown against the unredacted error, then scrub
+        // outward bodies before returning to the caller.
         if let Some(until) = unavailable_until
-            && let Err(failure) = &result
-            && failure.is_retryable()
+            && let Err(error) = &result
+            && is_transient_failure(error)
             && !((backend.is_forwarding_auth() || !self.is_rate_limit_cooldown_enabled)
-                && failure.status == Some(StatusCode::TOO_MANY_REQUESTS))
+                && matches!(error, LlmClientError::UpstreamHttp { status, .. } if *status == StatusCode::TOO_MANY_REQUESTS))
         {
             let deadline = duration_millis(self.cooldown_epoch.elapsed().saturating_add(cooldown));
             until.fetch_max(deadline, Ordering::Relaxed);
         }
         // Let cooldown expire naturally; a successful in-flight call may overlap a newer failure.
-        result.map_err(|failure| failure.error)
+        result.map_err(|mut error| {
+            match &mut error {
+                LlmClientError::UpstreamHttp { body, .. } => {
+                    *body = redact_forwarded_headers(
+                        std::mem::take(body),
+                        metadata,
+                        backend.is_forwarding_auth(),
+                    );
+                }
+                LlmClientError::ContextWindowExceeded { message, .. } => {
+                    *message = redact_forwarded_headers(
+                        std::mem::take(message),
+                        metadata,
+                        backend.is_forwarding_auth(),
+                    );
+                }
+                _ => {}
+            }
+            error
+        })
     }
 
     // Sends the encoded body, retrying retryable failures within the backend's retry budget.
@@ -543,7 +562,7 @@ impl TranslatingLlmClient {
         metadata: Option<&Metadata>,
         target_name: &ModelId,
         streaming: bool,
-    ) -> std::result::Result<EncodedResponse, AttemptFailure> {
+    ) -> Result<EncodedResponse> {
         let max_retries = u64::from(backend.max_retries());
         let max_attempts = max_retries
             + 1
@@ -571,11 +590,7 @@ impl TranslatingLlmClient {
             if let Some((at, timeout)) = expires_at
                 && tokio::time::Instant::now() >= at
             {
-                return Err(AttemptFailure::non_upstream(
-                    deadline_error(timeout),
-                    None,
-                    None,
-                ));
+                return Err(deadline_error(timeout));
             }
             let span = tracing::debug_span!(
                 target: "libsy",
@@ -600,11 +615,7 @@ impl TranslatingLlmClient {
                     }
                     span.record("outcome", "error");
                     span.record("will_retry", false);
-                    return Err(AttemptFailure::non_upstream(
-                        deadline_error(timeout),
-                        None,
-                        None,
-                    ));
+                    return Err(deadline_error(timeout));
                 }
                 result = async {
                     attempt_started = true;
@@ -637,7 +648,7 @@ impl TranslatingLlmClient {
                     let retry_without_template = matches!(backend, Backend::OpenAiChat(_))
                         && body.get("chat_template_kwargs")
                             == Some(&json!({"enable_thinking": false}))
-                        && failure.rejects_template_options;
+                        && rejects_template_options(&failure.error);
                     let will_retry =
                         retry_without_template || (attempt < max_retries && failure.is_retryable());
                     span.record("outcome", "error");
@@ -646,7 +657,7 @@ impl TranslatingLlmClient {
                     }
                     span.record("will_retry", will_retry);
                     if !will_retry {
-                        return Err(failure);
+                        return Err(failure.error);
                     }
 
                     if retry_without_template {
@@ -663,13 +674,7 @@ impl TranslatingLlmClient {
                     drop(span);
                     tokio::select! {
                         biased;
-                        timeout = &mut deadline => {
-                            return Err(AttemptFailure::non_upstream(
-                                deadline_error(timeout),
-                                None,
-                                None,
-                            ));
-                        }
+                        timeout = &mut deadline => return Err(deadline_error(timeout)),
                         _ = tokio::time::sleep(delay) => {}
                     }
                     attempt += 1;
@@ -711,11 +716,11 @@ impl TranslatingLlmClient {
             Ok(response) => response,
             Err(error) => {
                 metrics::record_upstream_attempt(None);
-                return Err(AttemptFailure::non_upstream(
-                    convert_reqwest_error(error),
-                    None,
-                    None,
-                ));
+                return Err(AttemptFailure {
+                    error: convert_reqwest_error(error),
+                    status: None,
+                    retry_after: None,
+                });
             }
         };
         let status = response.status();
@@ -726,7 +731,11 @@ impl TranslatingLlmClient {
                     Ok(chunks) => chunks,
                     Err(error) => {
                         metrics::record_upstream_attempt(None);
-                        return Err(AttemptFailure::non_upstream(error, Some(status), None));
+                        return Err(AttemptFailure {
+                            error,
+                            status: Some(status),
+                            retry_after: None,
+                        });
                     }
                 };
                 metrics::record_upstream_attempt(Some(status.as_u16()));
@@ -741,11 +750,11 @@ impl TranslatingLlmClient {
                 Ok(body) => body,
                 Err(error) => {
                     metrics::record_upstream_attempt(None);
-                    return Err(AttemptFailure::non_upstream(
-                        convert_reqwest_error(error),
-                        Some(status),
-                        None,
-                    ));
+                    return Err(AttemptFailure {
+                        error: convert_reqwest_error(error),
+                        status: Some(status),
+                        retry_after: None,
+                    });
                 }
             };
             metrics::record_upstream_attempt(Some(status.as_u16()));
@@ -763,44 +772,31 @@ impl TranslatingLlmClient {
             Ok(body) => body,
             Err(error) => {
                 metrics::record_upstream_attempt(None);
-                return Err(AttemptFailure::non_upstream(
-                    convert_reqwest_error(error),
-                    Some(status),
+                return Err(AttemptFailure {
+                    error: convert_reqwest_error(error),
+                    status: Some(status),
                     retry_after,
-                ));
+                });
             }
         };
-        // Classify against the unredacted upstream payload first so unrelated caller
-        // header values cannot alter overflow, template-option, or media recovery.
-        let is_context_overflow =
-            status == reqwest::StatusCode::BAD_REQUEST && backend.is_context_overflow(&body);
-        let rejects_template_options = rejects_template_options_raw(status, &body);
-        let is_attachment_rejection = LlmClientError::UpstreamHttp {
-            status,
-            body: body.clone(),
-            headers: Box::default(),
-        }
-        .is_attachment_rejection();
-        let body = redact_forwarded_headers(body, metadata, backend.is_forwarding_auth());
         metrics::record_upstream_attempt(Some(status.as_u16()));
-        let error = if is_context_overflow {
-            LlmClientError::ContextWindowExceeded {
-                model: target_name.clone(),
-                message: body,
-            }
-        } else {
-            LlmClientError::UpstreamHttp {
-                status,
-                body,
-                headers,
-            }
-        };
+        let error =
+            if status == reqwest::StatusCode::BAD_REQUEST && backend.is_context_overflow(&body) {
+                LlmClientError::ContextWindowExceeded {
+                    model: target_name.clone(),
+                    message: body,
+                }
+            } else {
+                LlmClientError::UpstreamHttp {
+                    status,
+                    body,
+                    headers,
+                }
+            };
         Err(AttemptFailure {
             error,
             status: Some(status),
             retry_after,
-            rejects_template_options,
-            is_attachment_rejection,
         })
     }
 
@@ -965,8 +961,6 @@ struct AttemptFailure {
     error: LlmClientError,
     status: Option<StatusCode>,
     retry_after: Option<Duration>,
-    rejects_template_options: bool,
-    is_attachment_rejection: bool,
 }
 
 fn deadline_error(timeout: Duration) -> LlmClientError {
@@ -982,22 +976,8 @@ fn deadline_error(timeout: Duration) -> LlmClientError {
 }
 
 impl AttemptFailure {
-    fn non_upstream(
-        error: LlmClientError,
-        status: Option<StatusCode>,
-        retry_after: Option<Duration>,
-    ) -> Self {
-        Self {
-            error,
-            status,
-            retry_after,
-            rejects_template_options: false,
-            is_attachment_rejection: false,
-        }
-    }
-
     fn is_retryable(&self) -> bool {
-        !self.is_attachment_rejection && is_transient_failure(&self.error)
+        is_transient_failure(&self.error)
     }
 }
 
@@ -1070,17 +1050,22 @@ fn first_event_overflow(
     first: &Result<LlmResponseStreamEvent>,
     backend: &Backend,
 ) -> Option<String> {
-    first
-        .as_ref()
-        .ok()?
-        .normalized()
-        .iter()
-        .find_map(|chunk| match chunk {
-            LlmResponseChunk::StreamError { message } if backend.is_context_overflow(message) => {
-                Some(message.clone())
-            }
-            _ => None,
-        })
+    let event = first.as_ref().ok()?;
+    if event
+        .preservation()
+        .and_then(|preserved| preserved.raw().get("error").or(Some(preserved.raw())))
+        .and_then(|err| err.get("code"))
+        .and_then(Value::as_str)
+        == Some("content_policy_violation")
+    {
+        return None;
+    }
+    event.normalized().iter().find_map(|chunk| match chunk {
+        LlmResponseChunk::StreamError { message } if backend.is_context_overflow(message) => {
+            Some(message.clone())
+        }
+        _ => None,
+    })
 }
 
 // Uses Retry-After when supplied, capped so an upstream cannot stall a request indefinitely.
@@ -1208,9 +1193,12 @@ fn normalize_codex_string_input(url: &str, body: &mut Value) {
     }
 }
 
-fn rejects_template_options_raw(status: StatusCode, body: &str) -> bool {
+fn rejects_template_options(error: &LlmClientError) -> bool {
+    let LlmClientError::UpstreamHttp { status, body, .. } = error else {
+        return false;
+    };
     if !matches!(
-        status,
+        *status,
         StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY
     ) {
         return false;
@@ -1218,8 +1206,13 @@ fn rejects_template_options_raw(status: StatusCode, body: &str) -> bool {
     let parsed = serde_json::from_str::<Value>(body).ok();
     let envelope = parsed
         .as_ref()
-        .and_then(|value| value.get("error").filter(|error| error.is_object()))
-        .or_else(|| parsed.as_ref().filter(|value| value.is_object()));
+        .filter(|value| value.is_object())
+        .map(|value| {
+            value
+                .get("error")
+                .filter(|err| err.is_object())
+                .unwrap_or(value)
+        });
     let message = match envelope {
         Some(error) => error
             .get("message")
@@ -1596,6 +1589,64 @@ fn is_forwardable_header(name: &str, headers: &HeaderMap) -> bool {
         })
 }
 
+fn is_secret_header(name: &str, value: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if [
+        "x-request-id",
+        "x-client-request-id",
+        "x-session-id",
+        "session-id",
+        "thread-id",
+        "x-task-id",
+        "x-initiator",
+        "user-agent",
+        "accept",
+        "anthropic-version",
+        "openai-beta",
+    ]
+    .contains(&lower.as_str())
+        || [
+            "x-stainless-",
+            "x-switchyard-",
+            "x-claude-code-",
+            "x-codex-",
+            "x-dynamo-",
+            "x-nemo-relay-",
+        ]
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
+    {
+        return false;
+    }
+    let credential_named = [
+        "authorization",
+        "cookie",
+        "key",
+        "token",
+        "secret",
+        "auth",
+        "pin",
+        "cred",
+    ]
+    .iter()
+    .any(|part| lower.contains(part));
+    if credential_named {
+        return !value.is_empty();
+    }
+    value.len() >= 4 && !matches!(value, "true" | "false" | "null")
+}
+
+fn replace_secrets(text: &mut String, secrets: &[&str]) -> bool {
+    let mut changed = false;
+    for secret in secrets {
+        if text.contains(secret) {
+            *text = text.replace(secret, "[REDACTED]");
+            changed = true;
+        }
+    }
+    changed
+}
+
 fn disambiguate_redacted_key(
     base: String,
     reserved: &std::collections::HashSet<String>,
@@ -1618,42 +1669,40 @@ fn disambiguate_redacted_key(
     }
 }
 
-fn redact_json_value(value: &mut Value, secrets: &[&str]) {
+fn redact_json_value(value: &mut Value, secrets: &[&str]) -> bool {
     match value {
-        Value::String(text) => {
-            for secret in secrets {
-                if text.contains(secret) {
-                    *text = text.replace(secret, "[REDACTED]");
-                }
-            }
-        }
+        Value::String(text) => replace_secrets(text, secrets),
         Value::Number(num) => {
             let rendered = num.to_string();
             if secrets.contains(&rendered.as_str()) {
                 *value = Value::String("[REDACTED]".to_string());
+                return true;
             }
+            false
         }
-        Value::Array(items) => {
-            for item in items {
-                redact_json_value(item, secrets);
-            }
-        }
+        Value::Array(items) => items.iter_mut().fold(false, |changed, item| {
+            redact_json_value(item, secrets) | changed
+        }),
         Value::Object(map) => {
-            let entries: Vec<(String, Value)> = std::mem::take(map).into_iter().collect();
+            let entries = std::mem::take(map);
             let mut prepared = Vec::with_capacity(entries.len());
             let mut reserved = std::collections::HashSet::with_capacity(entries.len());
+            let mut changed = false;
             for (orig_key, mut val) in entries {
+                // Keep explicit policy-denial envelopes intact for downstream routing rules.
+                let is_policy_marker = (orig_key == "error" && val.is_object())
+                    || (orig_key == "code" && val.as_str() == Some("content_policy_violation"));
                 let mut key = orig_key.clone();
-                for secret in secrets {
-                    if key.contains(secret) {
-                        key = key.replace(secret, "[REDACTED]");
-                    }
+                if !is_policy_marker {
+                    changed |= replace_secrets(&mut key, secrets);
                 }
                 let was_redacted = key != orig_key;
                 if !was_redacted {
                     reserved.insert(key.clone());
                 }
-                redact_json_value(&mut val, secrets);
+                if !(orig_key == "code" && val.as_str() == Some("content_policy_violation")) {
+                    changed |= redact_json_value(&mut val, secrets);
+                }
                 prepared.push((was_redacted, key, val));
             }
             for (was_redacted, key, val) in prepared {
@@ -1664,8 +1713,9 @@ fn redact_json_value(value: &mut Value, secrets: &[&str]) {
                 };
                 map.insert(final_key, val);
             }
+            changed
         }
-        Value::Null | Value::Bool(_) => {}
+        Value::Null | Value::Bool(_) => false,
     }
 }
 
@@ -1684,8 +1734,10 @@ fn redact_forwarded_headers(
     let mut secrets: Vec<&str> = headers
         .iter()
         .filter(|(name, _)| is_forwardable_header(name.as_str(), headers))
-        .filter_map(|(_, value)| value.to_str().ok())
-        .filter(|value| !value.is_empty())
+        .filter_map(|(name, value)| {
+            let value = value.to_str().ok()?;
+            is_secret_header(name.as_str(), value).then_some(value)
+        })
         .collect();
     if secrets.is_empty() {
         return body;
@@ -1693,8 +1745,10 @@ fn redact_forwarded_headers(
     secrets.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
     secrets.dedup();
     if let Ok(mut parsed) = serde_json::from_str::<Value>(&body) {
-        redact_json_value(&mut parsed, &secrets);
-        return parsed.to_string();
+        if redact_json_value(&mut parsed, &secrets) {
+            return parsed.to_string();
+        }
+        return body;
     }
     for secret in secrets {
         body = body.replace(secret, "[REDACTED]");
@@ -3937,13 +3991,13 @@ mod tests {
 
     #[test]
     fn retryable_error_classes_are_explicit() {
-        let transport = AttemptFailure::non_upstream(
-            LlmClientError::Transport {
+        let transport = AttemptFailure {
+            error: LlmClientError::Transport {
                 source: std::io::Error::other("disconnected").into(),
             },
-            None,
-            None,
-        );
+            status: None,
+            retry_after: None,
+        };
         assert!(transport.is_retryable());
 
         for status in [
@@ -3954,15 +4008,15 @@ mod tests {
             StatusCode::from_u16(599)
                 .expect("599 is a syntactically valid HTTP code in the http crate"),
         ] {
-            let failure = AttemptFailure::non_upstream(
-                LlmClientError::UpstreamHttp {
+            let failure = AttemptFailure {
+                error: LlmClientError::UpstreamHttp {
                     status,
                     body: String::new(),
                     headers: Box::default(),
                 },
-                Some(status),
-                None,
-            );
+                status: Some(status),
+                retry_after: None,
+            };
             assert!(failure.is_retryable(), "HTTP {status} should retry");
         }
         for status in [
@@ -3972,35 +4026,35 @@ mod tests {
             StatusCode::from_u16(600)
                 .expect("600 is a syntactically valid HTTP code in the http crate"),
         ] {
-            let failure = AttemptFailure::non_upstream(
-                LlmClientError::UpstreamHttp {
+            let failure = AttemptFailure {
+                error: LlmClientError::UpstreamHttp {
                     status,
                     body: String::new(),
                     headers: Box::default(),
                 },
-                Some(status),
-                None,
-            );
+                status: Some(status),
+                retry_after: None,
+            };
             assert!(!failure.is_retryable(), "HTTP {status} should fail fast");
         }
 
-        let configuration = AttemptFailure::non_upstream(
-            LlmClientError::Configuration {
+        let configuration = AttemptFailure {
+            error: LlmClientError::Configuration {
                 message: "invalid header".to_string(),
             },
-            None,
-            None,
-        );
+            status: None,
+            retry_after: None,
+        };
         assert!(!configuration.is_retryable());
 
-        let context_window = AttemptFailure::non_upstream(
-            LlmClientError::ContextWindowExceeded {
+        let context_window = AttemptFailure {
+            error: LlmClientError::ContextWindowExceeded {
                 model: ModelId::from("gpt"),
                 message: "too long".to_string(),
             },
-            Some(StatusCode::BAD_REQUEST),
-            None,
-        );
+            status: Some(StatusCode::BAD_REQUEST),
+            retry_after: None,
+        };
         assert!(!context_window.is_retryable());
     }
 
@@ -4794,7 +4848,7 @@ mod tests {
             .respond_with(ResponseTemplate::new(400).set_body_json(json!({
                 "error": {
                     "code": "context_length_exceeded",
-                    "message": "too many tokens for Bearer synthetic-caller-4971",
+                    "message": "Limit 30000 exceeded for Bearer synthetic-caller-4971",
                 },
                 "retryable": true,
             })))
@@ -4814,8 +4868,15 @@ mod tests {
             "authorization",
             http::HeaderValue::from_static("Bearer synthetic-caller-4971"),
         );
+        headers.insert(
+            "x-custom-hint",
+            http::HeaderValue::from_static("context_length_exceeded"),
+        );
         headers.insert("x-flag", http::HeaderValue::from_static("true"));
-        headers.insert("x-retry-count", http::HeaderValue::from_static("0"));
+        headers.insert(
+            "x-stainless-retry-count",
+            http::HeaderValue::from_static("0"),
+        );
 
         let raw = json!({
             "model": "gpt",
@@ -4836,6 +4897,12 @@ mod tests {
         assert!(!message.contains("synthetic-caller-4971"), "{message}");
         let parsed: Value = serde_json::from_str(&message)?;
         assert_eq!(parsed["retryable"], Value::Bool(true));
+        assert!(
+            parsed["error"]["message"]
+                .as_str()
+                .is_some_and(|text| text.contains("Limit 30000")),
+            "short retry-count header must not corrupt digits: {message}"
+        );
         Ok(())
     }
 
@@ -4895,10 +4962,9 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
-    async fn forward_auth_preserves_colliding_redacted_keys_scrubs_numeric_echo_and_protects_policy_and_cooldown()
+    #[test]
+    fn redaction_preserves_distinct_error_fields_and_masks_matching_numbers()
     -> std::result::Result<(), Box<dyn Error + Sync + Send + 'static>> {
-        // 1. Colliding redacted JSON keys + echoed numeric credential preserve all values.
         let mut headers = http::HeaderMap::new();
         headers.insert("x-k1", http::HeaderValue::from_static("message"));
         headers.insert("x-k2", http::HeaderValue::from_static("type"));
@@ -4930,9 +4996,13 @@ mod tests {
         );
         assert_eq!(obj.get("echoed_pin"), Some(&json!("[REDACTED]")));
         assert_eq!(obj.get("code"), Some(&json!(400)));
+        Ok(())
+    }
 
-        // 2. Explicit content_policy_violation mentioning "context window" stays UpstreamHttp.
-        let policy_server = MockServer::start().await;
+    #[tokio::test]
+    async fn policy_denial_survives_redaction_for_downstream_checks()
+    -> std::result::Result<(), Box<dyn Error + Sync + Send + 'static>> {
+        let server = MockServer::start().await;
         Mock::given(method("POST"))
             .respond_with(ResponseTemplate::new(400).set_body_json(json!({
                 "error": {
@@ -4940,22 +5010,24 @@ mod tests {
                     "message": "request blocked by content policy for context window input",
                 }
             })))
-            .mount(&policy_server)
+            .mount(&server)
             .await;
-        let mut policy_backend = config_with_retries(&format!("{}/v1", policy_server.uri()), 0);
-        policy_backend.forward_auth = true;
-        let policy_client = TranslatingLlmClient::new(&[ModelConfig::new(
+        let mut backend = config_with_retries(&format!("{}/v1", server.uri()), 0);
+        backend.forward_auth = true;
+        let client = TranslatingLlmClient::new(&[ModelConfig::new(
             "gpt",
-            Backend::OpenAiChat(policy_backend),
+            Backend::OpenAiChat(backend),
             None,
         )])?;
-        let mut policy_headers = http::HeaderMap::new();
-        policy_headers.insert("x-note", http::HeaderValue::from_static("context window"));
-        let policy_err = policy_client
+        let mut headers = http::HeaderMap::new();
+        headers.insert("x-note", http::HeaderValue::from_static("context window"));
+        headers.insert("x-tag", http::HeaderValue::from_static("policy"));
+        headers.insert("x-field", http::HeaderValue::from_static("error"));
+        let err = client
             .call_rewrite_model(
                 wire_request(
                     json!({"model": "gpt", "messages": [{"role": "user", "content": "hi"}]}),
-                    Some(policy_headers),
+                    Some(headers),
                     WireFormat::OpenAiChat,
                 )?,
                 Some(&ModelId::from("gpt")),
@@ -4963,16 +5035,19 @@ mod tests {
             .await
             .err()
             .expect("policy denial must fail");
-        assert!(matches!(
-            policy_err,
-            LlmClientError::UpstreamHttp {
-                status: StatusCode::BAD_REQUEST,
-                ..
-            }
-        ));
+        let LlmClientError::UpstreamHttp { status, body, .. } = err else {
+            panic!("expected UpstreamHttp, got {err:?}");
+        };
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let parsed: Value = serde_json::from_str(&body)?;
+        assert_eq!(parsed["error"]["code"], json!("content_policy_violation"));
+        Ok(())
+    }
 
-        // 3. Redacted HTTP 500 attachment rejection neither retries nor cools down the target.
-        let media_server = MockServer::start().await;
+    #[tokio::test]
+    async fn attachment_rejection_skips_retry_and_cooldown_when_redacted()
+    -> std::result::Result<(), Box<dyn Error + Sync + Send + 'static>> {
+        let server = MockServer::start().await;
         let seen = Arc::new(AtomicUsize::new(0));
         let seen_clone = Arc::clone(&seen);
         Mock::given(method("POST"))
@@ -4980,7 +5055,7 @@ mod tests {
                 if seen_clone.fetch_add(1, Ordering::SeqCst) == 0 {
                     ResponseTemplate::new(500).set_body_json(json!({
                         "error": {
-                            "message": "cannot make GET request to image URL",
+                            "message": "invalid image payload",
                             "type": "server_error",
                         }
                     }))
@@ -4988,25 +5063,25 @@ mod tests {
                     chat_success_response()
                 }
             })
-            .mount(&media_server)
+            .mount(&server)
             .await;
-        let media_backend = HttpBackendConfig {
+        let backend = HttpBackendConfig {
             forward_auth: true,
             failure_cooldown: Duration::from_secs(60),
-            ..config_with_retries(&format!("{}/v1", media_server.uri()), 2)
+            ..config_with_retries(&format!("{}/v1", server.uri()), 2)
         };
-        let media_client = TranslatingLlmClient::new(&[ModelConfig::new(
+        let client = TranslatingLlmClient::new(&[ModelConfig::new(
             "gpt",
-            Backend::OpenAiChat(media_backend),
+            Backend::OpenAiChat(backend),
             None,
         )])?;
-        let mut media_headers = http::HeaderMap::new();
-        media_headers.insert("x-echo", http::HeaderValue::from_static("image"));
-        let media_err = media_client
+        let mut headers = http::HeaderMap::new();
+        headers.insert("x-echo", http::HeaderValue::from_static("image"));
+        let err = client
             .call_rewrite_model(
                 wire_request(
                     json!({"model": "gpt", "messages": [{"role": "user", "content": "check"}]}),
-                    Some(media_headers),
+                    Some(headers),
                     WireFormat::OpenAiChat,
                 )?,
                 Some(&ModelId::from("gpt")),
@@ -5015,7 +5090,7 @@ mod tests {
             .err()
             .expect("attachment rejection must fail without retry");
         assert!(matches!(
-            media_err,
+            err,
             LlmClientError::UpstreamHttp {
                 status: StatusCode::INTERNAL_SERVER_ERROR,
                 ..
@@ -5023,7 +5098,7 @@ mod tests {
         ));
         assert_eq!(seen.load(Ordering::SeqCst), 1);
 
-        let healthy = media_client
+        let healthy = client
             .call_rewrite_model(request_for(Some("gpt"), false), None)
             .await?;
         assert_eq!(
