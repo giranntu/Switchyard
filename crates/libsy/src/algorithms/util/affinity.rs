@@ -187,27 +187,21 @@ impl AffinityRouter {
                 RoutingIdentity::Session(id) | RoutingIdentity::Subagent { session: id, .. } => {
                     id != session
                 }
+                RoutingIdentity::MessageHash(_) => true,
             });
     }
 
-    /// Drops the assignment retained for `request`, covering both explicit session IDs
-    /// and unkeyed `message_hash_fallback` sessions.
+    /// Releases the assignment owned by a `session_final` `request`.
+    ///
+    /// A root request clears the session and its sub-agents; an identified child clears
+    /// only its own sub-agent entry; unkeyed and unidentifiable child requests clear nothing.
     pub fn release_request(&self, request: &Request) {
-        if let Some(session) = request
-            .metadata
-            .as_ref()
-            .and_then(|metadata| metadata.session_id.as_deref())
-            .filter(|id| !id.is_empty())
-        {
-            self.release_session(session);
-            return;
-        }
-        let is_subagent = request
-            .metadata
-            .as_ref()
-            .is_some_and(|metadata| metadata.is_subagent);
-        if let Some(key) = retention_key(request, self.message_hash_fallback && !is_subagent) {
-            self.assignments.lock().remove(&key);
+        match RoutingIdentity::from_request(request) {
+            Some(RoutingIdentity::Session(session)) => self.release_session(&session),
+            Some(identity @ RoutingIdentity::Subagent { .. }) => {
+                self.assignments.lock().remove(&identity);
+            }
+            Some(RoutingIdentity::MessageHash(_)) | None => {}
         }
     }
 
@@ -293,7 +287,7 @@ pub(crate) fn retention_key(request: &Request, hash_fallback: bool) -> Option<Ro
     }
     first_user_message_hash(request).map(|hash| {
         tracing::debug!(retention_key = %hash, "retaining by message hash fallback");
-        RoutingIdentity::Session(hash)
+        RoutingIdentity::MessageHash(hash)
     })
 }
 

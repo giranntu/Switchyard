@@ -3,6 +3,7 @@
 
 //! libsy adapter for checkpoint-backed prefill routing.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -83,6 +84,25 @@ pub struct PrefillRouterAlgo {
     targets: Vec<ModelId>,
     default_target: ModelId,
     affinity: AffinityRouter,
+    session_locks: std::sync::Mutex<HashMap<String, Arc<Mutex<()>>>>,
+}
+
+struct SessionTurnGuard<'a> {
+    locks: &'a std::sync::Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    session_id: String,
+    gate: Arc<Mutex<()>>,
+}
+
+impl Drop for SessionTurnGuard<'_> {
+    fn drop(&mut self) {
+        let mut locks = self.locks.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(existing) = locks.get(&self.session_id)
+            && Arc::ptr_eq(existing, &self.gate)
+            && Arc::strong_count(&self.gate) == 2
+        {
+            locks.remove(&self.session_id);
+        }
+    }
 }
 
 impl PrefillRouterAlgo {
@@ -103,6 +123,28 @@ impl PrefillRouterAlgo {
             affinity: AffinityRouter::new()
                 .with_message_hash_fallback()
                 .with_release_on_user_turn(),
+            session_locks: std::sync::Mutex::new(HashMap::new()),
+        })
+    }
+
+    fn session_gate(&self, request: &Request) -> Option<SessionTurnGuard<'_>> {
+        let session_id = request
+            .metadata
+            .as_ref()
+            .and_then(|metadata| metadata.session_id.as_deref())
+            .filter(|id| !id.is_empty())?
+            .to_string();
+        let gate = {
+            let mut locks = self
+                .session_locks
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            Arc::clone(locks.entry(session_id.clone()).or_default())
+        };
+        Some(SessionTurnGuard {
+            locks: &self.session_locks,
+            session_id,
+            gate,
         })
     }
 }
@@ -149,22 +191,17 @@ impl Algorithm for PrefillRouterAlgo {
         driver: Driver,
         request: Request,
     ) -> libsy::Result<RoutingOutcome> {
+        let session_guard = self.session_gate(&request);
+        let _turn_lock = match &session_guard {
+            Some(guard) => Some(guard.gate.lock().await),
+            None => None,
+        };
         let ended = request
             .metadata
             .as_ref()
             .is_some_and(|metadata| metadata.session_final == Some(true))
             .then(|| Request {
-                llm_request: LlmRequest {
-                    messages: request
-                        .llm_request
-                        .messages
-                        .iter()
-                        .find(|message| message.role == Role::User)
-                        .cloned()
-                        .into_iter()
-                        .collect(),
-                    ..LlmRequest::default()
-                },
+                llm_request: LlmRequest::default(),
                 raw_request: None,
                 metadata: request.metadata.clone(),
             });
