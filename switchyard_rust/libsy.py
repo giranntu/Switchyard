@@ -306,8 +306,15 @@ if TYPE_CHECKING:
             models: Mapping[str, Sequence[str]],
             subagent_models: Mapping[str, Sequence[str]] | None = None,
             headers: Mapping[str, str] | None = None,
+            *,
             state: Mapping[str, object] | None = None,
-        ) -> AsyncIterator[Step.CallModel | Step.CallDecision | Step.Done]: ...
+        ) -> AsyncIterator[Step.CallModel | Step.CallDecision | Step.Done]:
+            """Run routing calls and yield one terminal ``Step.Done``.
+
+            Pass ``state=None`` for in-memory session storage, or pass ``{}`` on
+            the first request and the previous ``outcome.state`` on later turns.
+            """
+            ...
 
     @final
     class AlgorithmFactory:
@@ -369,7 +376,9 @@ if TYPE_CHECKING:
 
     def session_key(
         headers: Mapping[str, str] | None = None,
-    ) -> tuple[SessionKey, bool] | None: ...
+    ) -> tuple[SessionKey, bool] | None:
+        """Return the session identity and final-turn flag, or ``None`` when unkeyed."""
+        ...
 
     def noop() -> Algorithm: ...
 

@@ -177,23 +177,26 @@ prompts, provider settings and transport, and must keep answer attempts and
 fallbacks within the returned candidates. Existing `build()` handles do not
 accept target requirements.
 
-Pass `state=None` to use the handle's in-memory session storage, or pass a
-`state` mapping and save `outcome.state` for multi-process storage. Use
-`session_key(headers)` to extract `(key, session_final)` where `key` carries
-`session_id` and `agent_id`. Namespace stored records by tenant, logical route
-ID, and `key` so distinct routes do not share state and child-agent records stay
-separate from the root session across delegated work and child maintenance
-turns. Serialize the load, route, and save-or-delete steps per scoped key.
-Independent sessions can run concurrently. When `session_final` is `True`,
-delete all stored records for `session_id` under that route namespace whether
-routing succeeds or fails before `Step.Done`. Coordinate finalization across
-`session_id`, or reject saves from an earlier session generation, so an
-in-flight child run cannot recreate a finalized session. Distinguish a missing
-record from a store read error: on a read error, route with `{}` and skip saving
-`outcome.state` so a transient outage cannot overwrite committed state; on a
-write error, skip saving. Routes using `vgr`, `advisor_gate`, `cache_aware`
-`stage_router`, or `scope = "task"` target eligibility reject caller-managed
-`state`.
+### Store routing state in your application
+
+Pass `state=None` to let the router keep session state. To store it yourself,
+pass `{}` on the first request. On later requests, pass the previous
+`outcome.state`.
+
+Call `session_key(headers)` to get the session identity and final-turn flag. It
+returns `None` when the request has no usable identity. Store each agent
+separately. Include the tenant and route ID in the storage key, for example
+`(tenant, route_id, identity["session_id"], identity["agent_id"])`.
+
+Run one request at a time for each key. If a read fails, route with `{}` and
+leave the saved state unchanged.
+
+When `session_final` is `True`, delete the session's records for that tenant
+and route, even if routing fails. Finish pending writes before deletion, or
+reject writes from the ended session.
+
+Caller-managed state is unavailable for VGR, Advisor, Prefill, cache-aware
+Stage, and routes with task-scoped target requirements.
 
 ### Concurrent calls and cancellation
 

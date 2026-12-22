@@ -200,27 +200,16 @@ conversation keeps its own. A client that sends no session ID can set
 `classifier.message_hash_fallback = true`, which keys on the first user message
 instead. Conversations that open with the same text then share a tier.
 
-Hosts that manage session storage across processes can call
-`Algorithm::run_stream_with_host_state` in Rust or pass a `state` mapping to
-`run_stream` in Python, then save `RoutingOutcome.state` after each turn.
-Caller-managed state overrides the router's in-memory session storage even when
-`x-switchyard-session-id` is set. Calling `Algorithm::run_stream` in Rust or
-passing `state=None` in Python uses the router's in-memory session storage.
+Rust hosts can pass saved state to `Algorithm::run_stream_with_host_state`.
+Python hosts can pass `state` to `run_stream`. Save `outcome.state` after each
+turn. With caller-managed state, the router uses the supplied tier even when
+the request has a session ID. See
+[Store routing state in your application](../reference/host_integration.md#store-routing-state-in-your-application).
 
-Use `SessionKey::from_headers` in Rust or `session_key(headers)` in Python to
-extract `((session_id, agent_id), session_final)`. Namespace stored records by
-tenant, logical route ID, and `(session_id, agent_id)` so distinct routes do not
-share state and child-agent records stay separate from the root session across
-delegated work and child maintenance turns. Serialize the load, route, and
-save-or-delete operation per scoped key. Independent sessions can run
-concurrently. Distinguish a missing record from a store read failure: on a read
-error, route with an empty state and skip saving `RoutingOutcome.state` so a
-transient outage cannot overwrite committed state. When `session_final` is true,
-delete all stored records for `session_id` under that route namespace even if
-routing fails before `Step::Done`. Coordinate finalization across `session_id`,
-or reject saves from an earlier session generation, so an in-flight child run
-cannot recreate a finalized session. `switchyard-server` starts each request
-with an empty `State`, so server clients still send `x-switchyard-session-id`.
+Rust code that calls `Algorithm::run_stream` without a session ID can also pass
+`State` directly; with a session ID, `run_stream` uses in-memory storage.
+`switchyard-server` starts each request with an empty `State`, so server clients
+still send `x-switchyard-session-id`.
 
 ## Example use
 

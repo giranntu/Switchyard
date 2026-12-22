@@ -66,12 +66,8 @@ fn category_models_from_python(
 
 /// Convert Python-owned headers into the request metadata expected by libsy.
 fn header_map_from_python(headers: &HashMap<String, String>) -> PyResult<http::HeaderMap> {
-    let mut entries: Vec<(&str, &str)> = headers
-        .iter()
-        .map(|(name, value)| (name.as_str(), value.as_str()))
-        .collect();
-    // Sort before appending so case-variant keys resolve identically across calls
-    // regardless of per-HashMap hash seeds.
+    let mut entries: Vec<_> = headers.iter().collect();
+    // Session lookup and routing must resolve duplicate names in the same order.
     entries.sort_unstable();
 
     let mut result = http::HeaderMap::new();
@@ -80,6 +76,16 @@ fn header_map_from_python(headers: &HashMap<String, String>) -> PyResult<http::H
             .map_err(|error| PyValueError::new_err(error.to_string()))?;
         let value = HeaderValue::from_str(value)
             .map_err(|error| PyValueError::new_err(error.to_string()))?;
+        if Metadata::is_correlation_header(name.as_str())
+            && let Some(existing) = result.get(&name)
+        {
+            if existing != value {
+                return Err(PyValueError::new_err(format!(
+                    "conflicting values for correlation header {name}"
+                )));
+            }
+            continue;
+        }
         result
             .try_append(name, value)
             .map_err(|error| PyValueError::new_err(error.to_string()))?;
@@ -1015,17 +1021,21 @@ impl PyAlgorithm {
     /// [`Metadata`] exactly as an HTTP host would (`Metadata::from_headers`),
     /// so metadata-driven algorithms see the same signals in Python as when
     /// served over HTTP.
-    #[pyo3(signature = (request, models, subagent_models=None, headers=None, state=None))]
+    ///
+    /// Pass `state=None` for in-memory session storage, or pass `{}` on the
+    /// first turn and the previous `outcome.state` on later turns.
+    #[pyo3(signature = (request, models, subagent_models=None, headers=None, *, state=None))]
     fn run_stream(
         &self,
         request: &Bound<'_, PyAny>,
         models: HashMap<String, Vec<String>>,
         subagent_models: Option<HashMap<String, Vec<String>>>,
-        headers: Option<HashMap<String, String>>,
+        headers: Option<&Bound<'_, PyAny>>,
         state: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<PyRunStream> {
+        let headers = headers.map(from_python).transpose()?;
         let request = request_from_python(request, headers)?;
-        let state = state_from_python(state)?;
+        let state: Option<State> = state.map(from_python).transpose()?;
         let mut runtime_models = RuntimeModels::new(category_models_from_python(models)?);
         if let Some(subagent_models) = subagent_models {
             runtime_models =

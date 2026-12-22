@@ -711,7 +711,6 @@ async def test_caller_managed_state_and_session_key_across_independent_routers()
     assert cleared_state == {}
 
 
-@pytest.mark.asyncio
 async def test_session_key_partitions_stateless_store_across_root_and_subagents() -> None:
     pod_a = algorithms.stage_router(picker="efficient_first", confidence_threshold=0.5)
     pod_b = algorithms.stage_router(picker="efficient_first", confidence_threshold=0.5)
@@ -748,13 +747,13 @@ async def test_session_key_partitions_stateless_store_across_root_and_subagents(
             },
         ],
     }
-    redis_store: dict[tuple[str, str | None], str] = {}
+    store: dict[tuple[str, str, str | None], str] = {}
 
-    def clear_session(session_id: str) -> None:
-        for stored_key in [k for k in redis_store if k[0] == session_id]:
-            redis_store.pop(stored_key, None)
+    def clear_session(route_id: str, session_id: str) -> None:
+        for stored_key in [k for k in store if k[0] == route_id and k[1] == session_id]:
+            store.pop(stored_key, None)
 
-    async def route_via_redis(
+    async def route_with_store(
         algo: Algorithm,
         req: dict[str, object],
         hdrs: dict[str, str],
@@ -763,111 +762,74 @@ async def test_session_key_partitions_stateless_store_across_root_and_subagents(
         extracted = session_key(hdrs)
         assert extracted is not None
         ident, session_final = extracted
-        key = (ident["session_id"], ident["agent_id"])
-        loaded = json.loads(redis_store[key]) if key in redis_store else {}
-        stream = algo.run_stream(req, run_models, headers=hdrs, state=loaded)
+        key = ("coding-route", ident["session_id"], ident["agent_id"])
+        loaded = json.loads(store[key]) if key in store else {}
         try:
-            async for step in stream:
+            async for step in algo.run_stream(req, run_models, headers=hdrs, state=loaded):
                 if isinstance(step, Step.Done):
-                    if session_final:
-                        clear_session(ident["session_id"])
-                    elif not step.outcome.state:
-                        redis_store.pop(key, None)
-                    else:
-                        redis_store[key] = json.dumps(step.outcome.state)
+                    if not session_final:
+                        if not step.outcome.state:
+                            store.pop(key, None)
+                        else:
+                            store[key] = json.dumps(step.outcome.state)
                     return step.outcome.selected_model_ids[0]
-        except Exception:
+        finally:
             if session_final:
-                clear_session(ident["session_id"])
-            raise
+                clear_session("coding-route", ident["session_id"])
         raise AssertionError("missing Done step")
 
     root_headers = {"x-switchyard-session-id": "ent-sess-1"}
     child_a_headers = {**root_headers, "x-claude-code-agent-id": "child-a"}
     child_b_headers = {**root_headers, "x-claude-code-agent-id": "child-b"}
 
-    assert await route_via_redis(pod_a, escalating_req, child_a_headers) == "strong"
-    assert await route_via_redis(pod_b, request_body(), child_a_headers) == "strong"
-    assert await route_via_redis(pod_b, request_body(), root_headers) == "fast"
-    assert await route_via_redis(pod_a, request_body(), child_b_headers) == "fast"
-    assert set(redis_store) == {
-        ("ent-sess-1", "child-a"),
-        ("ent-sess-1", None),
-        ("ent-sess-1", "child-b"),
+    assert await route_with_store(pod_a, escalating_req, child_a_headers) == "strong"
+    assert await route_with_store(pod_b, request_body(), child_a_headers) == "strong"
+    assert await route_with_store(pod_b, request_body(), root_headers) == "fast"
+    assert await route_with_store(pod_a, request_body(), child_b_headers) == "fast"
+    assert set(store) == {
+        ("coding-route", "ent-sess-1", "child-a"),
+        ("coding-route", "ent-sess-1", None),
+        ("coding-route", "ent-sess-1", "child-b"),
     }
 
     with pytest.raises(LibsyError):
-        await route_via_redis(
+        await route_with_store(
             pod_b,
             request_body(),
             {**child_a_headers, "x-switchyard-session-final": "true"},
             run_models={},
         )
-    assert redis_store == {}
+    assert store == {}
 
 
-@pytest.mark.asyncio
-async def test_case_variant_correlation_headers_agree_between_session_key_and_run_stream() -> None:
+async def test_correlation_headers_reject_conflicting_case_variants() -> None:
     router = algorithms.stage_router(picker="efficient_first", confidence_threshold=0.5)
-    models = {"efficient": ["fast"], "capable": ["strong"], "any": ["strong", "fast"]}
-    seed_req = {
-        "model": "auto",
-        "messages": [
-            {"role": "user", "content": [{"type": "text", "text": "fix build"}]},
-            {
-                "role": "assistant",
-                "content": [
-                    {
-                        "type": "tool_call",
-                        "id": "c1",
-                        "name": "Bash",
-                        "arguments": {"command": "cargo test"},
-                    }
-                ],
-            },
-            {
-                "role": "tool",
-                "content": [
-                    {
-                        "type": "tool_result",
-                        "tool_call_id": "c1",
-                        "content": [{"type": "text", "text": "fatal runtime error: out of memory"}],
-                        "is_error": True,
-                    }
-                ],
-            },
-        ],
-    }
-    seed_steps = router.run_stream(
-        seed_req,
-        models,
-        headers={"x-switchyard-session-id": "session-upper"},
-        state={},
-    )
-    saved_state = [s.outcome.state async for s in seed_steps if isinstance(s, Step.Done)][0]
-    assert saved_state != {}
+    models = {"efficient": ["fast"], "capable": ["strong"], "any": ["fast", "strong"]}
 
-    ambiguous = {
-        "x-switchyard-session-id": "session-lower",
-        "X-Switchyard-Session-Id": "session-upper",
+    matching = {
+        "X-Switchyard-Session-Id": "same-session",
+        "x-switchyard-session-id": "same-session",
+        "X-Switchyard-Session-Final": "true",
         "x-switchyard-session-final": "true",
-        "X-Switchyard-Session-Final": "false",
     }
+    assert session_key(matching) == (
+        {"session_id": "same-session", "agent_id": None},
+        True,
+    )
 
-    for _ in range(32):
-        extracted = session_key(ambiguous)
-        assert extracted == (
-            {"session_id": "session-upper", "agent_id": None},
-            False,
-        )
-        steps = router.run_stream(
-            request_body(),
-            models,
-            headers=ambiguous,
-            state=saved_state,
-        )
-        outcomes = [step.outcome async for step in steps if isinstance(step, Step.Done)]
-        assert len(outcomes) == 1
-        assert outcomes[0].selected_model_ids[0] == "strong"
-        assert outcomes[0].state != {}
+    for conflicting in (
+        {
+            "X-Switchyard-Session-Id": "spoofed-session",
+            "x-switchyard-session-id": "trusted-session",
+        },
+        {
+            "x-switchyard-session-id": "trusted-session",
+            "X-Switchyard-Session-Final": "false",
+            "x-switchyard-session-final": "true",
+        },
+    ):
+        with pytest.raises(ValueError, match="conflicting values for correlation header"):
+            session_key(conflicting)
+        with pytest.raises(ValueError, match="conflicting values for correlation header"):
+            router.run_stream(request_body(), models, headers=conflicting, state={})
 
