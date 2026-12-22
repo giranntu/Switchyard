@@ -1486,154 +1486,97 @@ fn new_validation_errors() {
 }
 
 #[tokio::test]
-async fn late_failed_review_after_finalization_does_not_refund_reused_scope_budget() -> Result<()> {
+async fn late_failure_preserves_the_reused_budget() -> Result<()> {
     let algorithm = gate(AdvisorGateConfig {
         max_reviews: 1,
         fail_open: false,
         gate_min_tool_results: 0,
         ..AdvisorGateConfig::default()
     });
-    let old_entered = Arc::new(tokio::sync::Notify::new());
-    let release_old = Arc::new(tokio::sync::Notify::new());
+    let old_entered = Arc::new(tokio::sync::Semaphore::new(0));
+    let release_old = Arc::new(tokio::sync::Semaphore::new(0));
     let advisor_calls = Arc::new(AtomicUsize::new(0));
 
-    let make_req = |tag: &str, scope: &str, final_turn: bool| {
-        let mut req = with_bench_header(request(vec![Message::text(Role::User, tag)]), scope);
+    let make_req = |tag: &str, final_turn: bool| {
+        let mut req = with_bench_header(request(vec![Message::text(Role::User, tag)]), "A");
         if let Some(meta) = req.metadata.as_mut() {
-            meta.session_id = Some("normalized-shared".to_string());
             meta.session_final = Some(final_turn);
         }
         req
     };
-
-    let serve_peer = |old_entered: Arc<tokio::sync::Notify>,
-                      release_old: Arc<tokio::sync::Notify>,
-                      advisor_calls: Arc<AtomicUsize>| {
-        move |model: ModelId, request: Request| {
+    let serve = || {
+        let old_entered = Arc::clone(&old_entered);
+        let release_old = Arc::clone(&release_old);
+        let advisor_calls = Arc::clone(&advisor_calls);
+        move |model: ModelId, req: Request| {
             let old_entered = Arc::clone(&old_entered);
             let release_old = Arc::clone(&release_old);
             let advisor_calls = Arc::clone(&advisor_calls);
-            Box::pin(async move {
-                if model.as_str() == ADVISOR {
-                    advisor_calls.fetch_add(1, Ordering::SeqCst);
-                    let is_old = request.llm_request.messages.iter().any(|m| {
-                        m.text_content("\n")
-                            .unwrap_or_default()
-                            .contains("OLD_PENDING")
-                    });
-                    if is_old {
-                        old_entered.notify_waiters();
-                        release_old.notified().await;
-                        return Err(LlmClientError::UpstreamHttp {
-                            status: http::StatusCode::SERVICE_UNAVAILABLE,
-                            body: r#"{"error":{"message":"old review failed"}}"#.to_string(),
-                            headers: Box::default(),
-                        });
-                    }
-                    return Ok(reply("APPROVE"));
+            async move {
+                if model.as_str() != ADVISOR {
+                    return Ok(reply("EXECUTOR_ANSWER"));
                 }
-                Ok(reply("EXECUTOR_ANSWER"))
-            })
-                as futures::future::BoxFuture<
-                    'static,
-                    std::result::Result<Response, LlmClientError>,
-                >
+                advisor_calls.fetch_add(1, Ordering::SeqCst);
+                let is_old = req
+                    .llm_request
+                    .messages
+                    .iter()
+                    .any(|m| m.text_content("\n").unwrap_or_default().contains("OLD"));
+                if is_old {
+                    old_entered.add_permits(1);
+                    let _ = release_old.acquire().await;
+                    return Err(LlmClientError::General("old review failed".to_string()));
+                }
+                Ok(reply("APPROVE"))
+            }
         }
     };
 
     let old_task = tokio::spawn(test_drive(
         Arc::clone(&algorithm),
-        make_req("CASE_OLD_PENDING", "A", false),
-        serve_peer(
-            Arc::clone(&old_entered),
-            Arc::clone(&release_old),
-            Arc::clone(&advisor_calls),
-        ),
+        make_req("OLD", false),
+        serve(),
     ));
-    old_entered.notified().await;
-    assert_eq!(advisor_calls.load(Ordering::SeqCst), 1);
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), old_entered.acquire())
+        .await
+        .expect("old consult entered");
 
-    // Finalize the old task while its review is still in flight; the reserved review
-    // causes the closing turn to pass through without consulting the advisor.
-    let (closing_model, _) = test_drive(
-        Arc::clone(&algorithm),
-        make_req("CASE_FINAL_OLD", "A", true),
-        serve_peer(
-            Arc::clone(&old_entered),
-            Arc::clone(&release_old),
-            Arc::clone(&advisor_calls),
-        ),
-    )
-    .await?;
-    assert_eq!(closing_model, EXECUTOR);
-    assert_eq!(advisor_calls.load(Ordering::SeqCst), 1);
-
-    // Reusing scope "A" starts a fresh budget and spends its single allowed review;
-    // sibling scope "B" also gets its own single review.
-    let (_, _) = test_drive(
-        Arc::clone(&algorithm),
-        make_req("CASE_NEW_APPROVED", "A", false),
-        serve_peer(
-            Arc::clone(&old_entered),
-            Arc::clone(&release_old),
-            Arc::clone(&advisor_calls),
-        ),
-    )
-    .await?;
+    // Finalize the scope while the first review is in flight, then reuse it.
+    test_drive(Arc::clone(&algorithm), make_req("FINAL", true), serve()).await?;
+    test_drive(Arc::clone(&algorithm), make_req("NEW", false), serve()).await?;
     assert_eq!(advisor_calls.load(Ordering::SeqCst), 2);
 
-    let (_, _) = test_drive(
-        Arc::clone(&algorithm),
-        make_req("CASE_B_APPROVED", "B", false),
-        serve_peer(
-            Arc::clone(&old_entered),
-            Arc::clone(&release_old),
-            Arc::clone(&advisor_calls),
+    // The old consult fails after the scope was reused; the new budget remains spent.
+    release_old.add_permits(1);
+    let old_err = old_task
+        .await
+        .expect("join")
+        .err()
+        .expect("old review fails");
+    assert!(
+        matches!(
+            &old_err,
+            LibsyError::AlgorithmError { message }
+                if message.contains("advisor consult failed (fail_open = false)")
         ),
-    )
-    .await?;
-    assert_eq!(advisor_calls.load(Ordering::SeqCst), 3);
-
-    // Now release the old task's failing advisor call; it fails closed without
-    // refunding the newer task's already-completed review budget.
-    release_old.notify_waiters();
-    assert!(old_task.await.expect("old task joined").is_err());
-
-    let (_, _) = test_drive(
-        Arc::clone(&algorithm),
-        make_req("CASE_A_AFTER_OLD_FAILURE", "A", false),
-        serve_peer(
-            Arc::clone(&old_entered),
-            Arc::clone(&release_old),
-            Arc::clone(&advisor_calls),
-        ),
-    )
-    .await?;
-    let (_, _) = test_drive(
-        algorithm,
-        make_req("CASE_B_SPENT_CONTROL", "B", false),
-        serve_peer(old_entered, release_old, Arc::clone(&advisor_calls)),
-    )
-    .await?;
-    assert_eq!(
-        advisor_calls.load(Ordering::SeqCst),
-        3,
-        "late failure from finalized generation must not grant an extra review to reused scope A"
+        "unexpected error: {old_err:?}"
     );
+
+    test_drive(algorithm, make_req("AFTER", false), serve()).await?;
+    assert_eq!(advisor_calls.load(Ordering::SeqCst), 2);
     Ok(())
 }
 
 #[tokio::test]
-async fn failed_stall_consult_releases_provisional_latch_after_scope_eviction() -> crate::Result<()>
-{
+async fn failed_stall_review_releases_its_latch_after_scope_eviction() -> Result<()> {
     let algorithm = gate(AdvisorGateConfig {
         gate_stall_turns: 1,
         max_reviews: 2,
         fail_open: false,
         ..AdvisorGateConfig::default()
     });
-    let old_entered = Arc::new(tokio::sync::Notify::new());
-    let release_old = Arc::new(tokio::sync::Notify::new());
+    let old_entered = Arc::new(tokio::sync::Semaphore::new(0));
+    let release_old = Arc::new(tokio::sync::Semaphore::new(0));
     let fail_first = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let advisor_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
 
@@ -1653,81 +1596,103 @@ async fn failed_stall_consult_releases_provisional_latch_after_scope_eviction() 
             ..switchyard_protocol::Metadata::default()
         }),
     };
-
-    let serve_peer = |old_entered: Arc<tokio::sync::Notify>,
-                      release_old: Arc<tokio::sync::Notify>,
-                      fail_first: Arc<std::sync::atomic::AtomicBool>,
-                      advisor_calls: Arc<std::sync::atomic::AtomicUsize>| {
+    let serve = || {
+        let old_entered = Arc::clone(&old_entered);
+        let release_old = Arc::clone(&release_old);
+        let fail_first = Arc::clone(&fail_first);
+        let advisor_calls = Arc::clone(&advisor_calls);
         move |model: ModelId, _req: Request| {
             let old_entered = Arc::clone(&old_entered);
             let release_old = Arc::clone(&release_old);
             let fail_first = Arc::clone(&fail_first);
             let advisor_calls = Arc::clone(&advisor_calls);
-            Box::pin(async move {
-                if model.as_str() == ADVISOR {
-                    advisor_calls.fetch_add(1, Ordering::SeqCst);
-                    if fail_first.swap(false, Ordering::SeqCst) {
-                        old_entered.notify_waiters();
-                        release_old.notified().await;
-                        return Err(LlmClientError::General("advisor down".to_string()));
-                    }
-                    return Ok(reply("APPROVE"));
+            async move {
+                if model.as_str() != ADVISOR {
+                    return Ok(tool_call_turn());
                 }
-                Ok(tool_call_turn())
-            })
-                as futures::future::BoxFuture<
-                    'static,
-                    std::result::Result<Response, LlmClientError>,
-                >
+                advisor_calls.fetch_add(1, Ordering::SeqCst);
+                if fail_first.swap(false, Ordering::SeqCst) {
+                    old_entered.add_permits(1);
+                    let _ = release_old.acquire().await;
+                    return Err(LlmClientError::General("advisor down".to_string()));
+                }
+                Ok(reply("APPROVE"))
+            }
         }
     };
 
     let first = tokio::spawn(test_drive(
         Arc::clone(&algorithm),
         stalled_req("s-evicted", false),
-        serve_peer(
-            Arc::clone(&old_entered),
-            Arc::clone(&release_old),
-            Arc::clone(&fail_first),
-            Arc::clone(&advisor_calls),
-        ),
+        serve(),
     ));
-    old_entered.notified().await;
-    assert_eq!(advisor_calls.load(Ordering::SeqCst), 1);
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), old_entered.acquire())
+        .await
+        .expect("stall consult entered");
 
-    // Finalizing "s-evicted" evicts its scope while the stall consult is still in flight.
     test_drive(
         Arc::clone(&algorithm),
         stalled_req("s-evicted", true),
-        serve_peer(
-            Arc::clone(&old_entered),
-            Arc::clone(&release_old),
-            Arc::clone(&fail_first),
-            Arc::clone(&advisor_calls),
-        ),
+        serve(),
     )
     .await?;
+    release_old.add_permits(1);
+    assert!(first.await.expect("join").is_err());
 
-    // When the stalled consult fails after scope eviction, its provisional stall latch must
-    // still clear so a subsequent stalled turn is reviewed rather than bypassed.
-    release_old.notify_waiters();
-    assert!(first.await.expect("first task joined").is_err());
+    test_drive(algorithm, stalled_req("s-fresh", false), serve()).await?;
+    assert_eq!(advisor_calls.load(Ordering::SeqCst), 2);
+    Ok(())
+}
 
-    test_drive(
-        algorithm,
-        stalled_req("s-fresh", false),
-        serve_peer(
-            old_entered,
-            release_old,
-            fail_first,
-            Arc::clone(&advisor_calls),
-        ),
-    )
-    .await?;
-    assert_eq!(
-        advisor_calls.load(Ordering::SeqCst),
-        2,
-        "failed stall consult must release its provisional latch even after scope eviction"
-    );
+#[tokio::test]
+async fn cancelled_consult_releases_instance_budget_and_stall_latch() -> Result<()> {
+    let algorithm = gate(AdvisorGateConfig {
+        gate_stall_turns: 1,
+        max_reviews: 1,
+        ..AdvisorGateConfig::default()
+    });
+    let entered = Arc::new(tokio::sync::Semaphore::new(0));
+    let hang_first = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let advisor_calls = Arc::new(AtomicUsize::new(0));
+
+    let unkeyed_stall = || {
+        request(vec![
+            Message::text(Role::User, "unkeyed task"),
+            Message::text(Role::Assistant, "step 1"),
+        ])
+    };
+    let serve = || {
+        let entered = Arc::clone(&entered);
+        let hang_first = Arc::clone(&hang_first);
+        let advisor_calls = Arc::clone(&advisor_calls);
+        move |model: ModelId, _req: Request| {
+            let entered = Arc::clone(&entered);
+            let hang_first = Arc::clone(&hang_first);
+            let advisor_calls = Arc::clone(&advisor_calls);
+            async move {
+                if model.as_str() != ADVISOR {
+                    return Ok(tool_call_turn());
+                }
+                advisor_calls.fetch_add(1, Ordering::SeqCst);
+                if hang_first.swap(false, Ordering::SeqCst) {
+                    entered.add_permits(1);
+                    std::future::pending::<()>().await;
+                }
+                Ok(reply("APPROVE"))
+            }
+        }
+    };
+
+    let aborted = tokio::spawn(test_drive(Arc::clone(&algorithm), unkeyed_stall(), serve()));
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), entered.acquire())
+        .await
+        .expect("consult entered");
+    aborted.abort();
+    let _ = aborted.await;
+    tokio::task::yield_now().await;
+
+    // Neither the unkeyed Instance budget nor the stall latch remains stuck after abort.
+    test_drive(algorithm, unkeyed_stall(), serve()).await?;
+    assert_eq!(advisor_calls.load(Ordering::SeqCst), 2);
     Ok(())
 }

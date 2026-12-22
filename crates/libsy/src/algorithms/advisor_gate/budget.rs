@@ -33,12 +33,16 @@ pub(super) enum ScopeKey {
 pub(super) struct ReservationId(u64);
 
 /// Token identifying one provisional stall-checkpoint claim.
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct StallLatch(u64);
 
+/// Token identifying one [`ScopeState`] instance so delayed finalization cannot evict a successor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ScopeGeneration(u64);
+
 /// Per-scope review ledger.
-#[derive(Default)]
 struct ScopeState {
+    generation: ScopeGeneration,
     completed_reviews: u32,
     active_reservations: HashSet<ReservationId>,
     failed_consults: u32,
@@ -46,6 +50,16 @@ struct ScopeState {
 }
 
 impl ScopeState {
+    fn new(generation: ScopeGeneration) -> Self {
+        Self {
+            generation,
+            completed_reviews: 0,
+            active_reservations: HashSet::new(),
+            failed_consults: 0,
+            exhaustion_logged: false,
+        }
+    }
+
     fn reviews_exhausted(&self, max_reviews: u32) -> bool {
         (self.completed_reviews as usize).saturating_add(self.active_reservations.len())
             >= max_reviews as usize
@@ -94,31 +108,56 @@ impl ReviewBudget {
         exhausted
     }
 
-    /// Atomically re-checks exhaustion and reserves one review ticket, so concurrent
-    /// same-scope requests cannot overdraw `max_reviews` and late completions or
-    /// failures from an evicted generation cannot mutate a reused scope.
+    /// Reserves a review until the consult completes, fails, or is cancelled.
     pub(super) fn try_reserve(&self, scope: &ScopeKey) -> Option<ReservationId> {
         let mut state = self.state.lock();
-        if state.scopes.len() >= MAX_TRACKED_SCOPES && !state.scopes.contains_key(scope) {
-            let evict = state
-                .scopes
-                .keys()
-                .find(|key| **key != ScopeKey::Instance)
-                .cloned();
-            if let Some(key) = evict {
-                state.scopes.remove(&key);
-            }
-        }
+        Self::ensure_scope_capacity(&mut state, scope);
         let max_reviews = self.max_reviews;
-        let next_id = state.next_reservation_id;
-        let entry = state.scopes.entry(scope.clone()).or_default();
+        let entry = Self::get_or_insert_scope(&mut state, scope);
         if entry.reviews_exhausted(max_reviews) || entry.failed_consults >= MAX_FAILED_CONSULTS {
             return None;
         }
-        let ticket = ReservationId(next_id);
-        entry.active_reservations.insert(ticket);
+        let next_id = state.next_reservation_id;
         state.next_reservation_id = next_id.wrapping_add(1);
+        let ticket = ReservationId(next_id);
+        let entry = state.scopes.get_mut(scope)?;
+        entry.active_reservations.insert(ticket);
         Some(ticket)
+    }
+
+    fn ensure_scope_capacity(state: &mut GateState, scope: &ScopeKey) {
+        if state.scopes.len() < MAX_TRACKED_SCOPES || state.scopes.contains_key(scope) {
+            return;
+        }
+        let evict = state
+            .scopes
+            .iter()
+            .find(|(key, entry)| {
+                **key != ScopeKey::Instance && entry.active_reservations.is_empty()
+            })
+            .or_else(|| {
+                state
+                    .scopes
+                    .iter()
+                    .find(|(key, _)| **key != ScopeKey::Instance)
+            })
+            .map(|(key, _)| key.clone());
+        if let Some(key) = evict {
+            state.scopes.remove(&key);
+        }
+    }
+
+    fn get_or_insert_scope<'a>(state: &'a mut GateState, scope: &ScopeKey) -> &'a mut ScopeState {
+        let GateState {
+            scopes,
+            next_reservation_id,
+            ..
+        } = state;
+        scopes.entry(scope.clone()).or_insert_with(|| {
+            let gen_id = *next_reservation_id;
+            *next_reservation_id = gen_id.wrapping_add(1);
+            ScopeState::new(ScopeGeneration(gen_id))
+        })
     }
 
     /// Commits an active reservation after an actionable verdict (`APPROVE` or `REDO`).
@@ -131,21 +170,46 @@ impl ReviewBudget {
         }
     }
 
-    /// Returns a reserved review after a failed consult and counts the failure
-    /// when `ticket` still belongs to the live `scope` ledger.
-    pub(super) fn refund_failure(&self, scope: &ScopeKey, ticket: ReservationId) -> bool {
+    /// Releases an uncompleted reservation when the caller drops or cancels the stream.
+    pub(super) fn cancel_reservation(&self, scope: &ScopeKey, ticket: ReservationId) {
         let mut state = self.state.lock();
-        let Some(entry) = state.scopes.get_mut(scope) else {
-            return false;
-        };
-        if !entry.active_reservations.remove(&ticket) {
-            return false;
+        if let Some(entry) = state.scopes.get_mut(scope) {
+            entry.active_reservations.remove(&ticket);
         }
-        entry.failed_consults = entry.failed_consults.saturating_add(1);
-        true
     }
 
-    /// Drops a completed session's ledger entry; the instance scope persists.
+    /// Refunds a reserved review after a provider failure and counts toward the failure cap.
+    pub(super) fn refund_failure(&self, scope: &ScopeKey, ticket: ReservationId) {
+        let mut state = self.state.lock();
+        if let Some(entry) = state.scopes.get_mut(scope)
+            && entry.active_reservations.remove(&ticket)
+        {
+            entry.failed_consults = entry.failed_consults.saturating_add(1);
+        }
+    }
+
+    /// Binds a final turn to the current scope generation so delayed cleanup leaves successors intact.
+    pub(super) fn snapshot_generation(&self, scope: &ScopeKey) -> Option<ScopeGeneration> {
+        if *scope == ScopeKey::Instance {
+            return None;
+        }
+        let mut state = self.state.lock();
+        Self::ensure_scope_capacity(&mut state, scope);
+        Some(Self::get_or_insert_scope(&mut state, scope).generation)
+    }
+
+    /// Drops a completed session's ledger entry when `generation` still owns `scope`.
+    pub(super) fn evict_scope_generation(&self, scope: &ScopeKey, generation: ScopeGeneration) {
+        if *scope == ScopeKey::Instance {
+            return;
+        }
+        let mut state = self.state.lock();
+        if state.scopes.get(scope).map(|entry| entry.generation) == Some(generation) {
+            state.scopes.remove(scope);
+        }
+    }
+
+    #[cfg(test)]
     pub(super) fn evict_scope(&self, scope: &ScopeKey) {
         if *scope == ScopeKey::Instance {
             return;
@@ -242,7 +306,7 @@ mod tests {
         let budget = ReviewBudget::new(1);
         for _ in 0..MAX_FAILED_CONSULTS {
             let ticket = budget.try_reserve(&scope()).expect("reserved");
-            assert!(budget.refund_failure(&scope(), ticket));
+            budget.refund_failure(&scope(), ticket);
         }
         // Every review was refunded, so it is the failure cap that is spent.
         assert!(budget.check_exhausted(&scope()));
@@ -273,7 +337,7 @@ mod tests {
         budget.complete_review(&scope(), fresh_ticket);
         assert!(budget.check_exhausted(&scope()));
 
-        assert!(!budget.refund_failure(&scope(), stale_ticket));
+        budget.refund_failure(&scope(), stale_ticket);
         assert!(budget.check_exhausted(&scope()));
         assert!(budget.try_reserve(&scope()).is_none());
     }

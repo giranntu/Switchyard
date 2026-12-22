@@ -256,10 +256,16 @@ impl AdvisorGate {
         // re-arms it so a later eligible turn is reviewed instead of silently
         // passing through.
         let stall_key = stall_key(&request);
-        let stall_latch = (decision.fired.is_none() && decision.stalled)
-            .then(|| self.budget.try_mark_stall_fired(stall_key))
-            .flatten();
-        if decision.fired.is_none() && stall_latch.is_none() {
+        let mut stall_guard = StallGuard {
+            budget: &self.budget,
+            key: stall_key,
+            latch: if decision.fired.is_none() && decision.stalled {
+                self.budget.try_mark_stall_fired(stall_key)
+            } else {
+                None
+            },
+        };
+        if decision.fired.is_none() && stall_guard.latch.is_none() {
             return Ok(RoutingOutcome::answered(
                 served_executor.clone(),
                 request,
@@ -267,14 +273,16 @@ impl AdvisorGate {
             ));
         }
         let Some(ticket) = self.budget.try_reserve(scope) else {
-            if let Some(latch) = stall_latch {
-                self.budget.clear_stall_fired(stall_key, latch);
-            }
             return Ok(RoutingOutcome::answered(
                 served_executor.clone(),
                 request,
                 turn.into_response(),
             ));
+        };
+        let mut review_guard = ReviewGuard {
+            budget: &self.budget,
+            scope,
+            ticket: Some(ticket),
         };
 
         let trigger_label = decision.fired.unwrap_or("stall");
@@ -286,7 +294,7 @@ impl AdvisorGate {
             .await
         {
             Ok(ConsultOutcome::Approve) => {
-                self.budget.complete_review(scope, ticket);
+                review_guard.complete(&mut stall_guard);
                 driver.set_evidence(serde_json::json!({
                     "source": "advisor",
                     "verdict": "approve",
@@ -299,7 +307,7 @@ impl AdvisorGate {
                 ))
             }
             Ok(ConsultOutcome::Redo { plan }) => {
-                self.budget.complete_review(scope, ticket);
+                review_guard.complete(&mut stall_guard);
                 driver.set_evidence(serde_json::json!({
                     "source": "advisor",
                     "verdict": "redo",
@@ -315,10 +323,7 @@ impl AdvisorGate {
                 ))
             }
             Ok(ConsultOutcome::Failed { reason }) => {
-                self.budget.refund_failure(scope, ticket);
-                if let Some(latch) = stall_latch {
-                    self.budget.clear_stall_fired(stall_key, latch);
-                }
+                review_guard.fail();
                 driver.set_evidence(serde_json::json!({
                     "source": "advisor",
                     "verdict": "fail_open",
@@ -332,10 +337,7 @@ impl AdvisorGate {
                 ))
             }
             Err(error) => {
-                self.budget.refund_failure(scope, ticket);
-                if let Some(latch) = stall_latch {
-                    self.budget.clear_stall_fired(stall_key, latch);
-                }
+                review_guard.fail();
                 Err(error)
             }
         }
@@ -537,6 +539,63 @@ impl AdvisorGate {
     }
 }
 
+struct StallGuard<'a> {
+    budget: &'a budget::ReviewBudget,
+    key: u64,
+    latch: Option<budget::StallLatch>,
+}
+
+impl Drop for StallGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(latch) = self.latch.take() {
+            self.budget.clear_stall_fired(self.key, latch);
+        }
+    }
+}
+
+struct ReviewGuard<'a> {
+    budget: &'a budget::ReviewBudget,
+    scope: &'a ScopeKey,
+    ticket: Option<budget::ReservationId>,
+}
+
+impl ReviewGuard<'_> {
+    fn complete(&mut self, stall: &mut StallGuard<'_>) {
+        if let Some(ticket) = self.ticket.take() {
+            self.budget.complete_review(self.scope, ticket);
+        }
+        stall.latch = None;
+    }
+
+    fn fail(&mut self) {
+        if let Some(ticket) = self.ticket.take() {
+            self.budget.refund_failure(self.scope, ticket);
+        }
+    }
+}
+
+impl Drop for ReviewGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(ticket) = self.ticket.take() {
+            self.budget.cancel_reservation(self.scope, ticket);
+        }
+    }
+}
+
+struct EvictScopeOnDrop<'a> {
+    budget: &'a budget::ReviewBudget,
+    scope: ScopeKey,
+    generation: Option<budget::ScopeGeneration>,
+}
+
+impl Drop for EvictScopeOnDrop<'_> {
+    fn drop(&mut self) {
+        if let Some(generation) = self.generation.take() {
+            self.budget.evict_scope_generation(&self.scope, generation);
+        }
+    }
+}
+
 #[async_trait::async_trait]
 impl Algorithm for AdvisorGate {
     fn name(&self) -> &str {
@@ -550,11 +609,12 @@ impl Algorithm for AdvisorGate {
             .as_ref()
             .and_then(|metadata| metadata.session_final)
             == Some(true);
-        let result = self.route_inner(&driver, request, &scope).await;
-        if session_final {
-            self.budget.evict_scope(&scope);
-        }
-        result
+        let _evict = session_final.then(|| EvictScopeOnDrop {
+            budget: &self.budget,
+            generation: self.budget.snapshot_generation(&scope),
+            scope: scope.clone(),
+        });
+        self.route_inner(&driver, request, &scope).await
     }
 }
 
