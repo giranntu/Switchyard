@@ -1060,9 +1060,12 @@ pub trait Algorithm: Send + Sync + 'static {
         false
     }
 
-    /// Whether [`Self::run_stream_with_host_state`] accepts caller-managed state.
+    /// Whether this algorithm can use caller-managed state.
+    ///
+    /// Defaults to `false` so algorithms with process-local state fail closed until audited.
+    /// Requests that require completed-call history are rejected separately.
     fn supports_host_state(&self) -> bool {
-        !self.tracks_answers()
+        false
     }
 
     /// Records the answer the host served for a request under `session_key`.
@@ -1105,22 +1108,17 @@ pub trait Algorithm: Send + Sync + 'static {
     ) -> StepStream {
         let tracks_calls = self.tracks_calls(&request);
         if !self.supports_host_state() || tracks_calls {
-            let message = if self.tracks_answers() {
-                format!(
-                    "algorithm {} tracks served answers and cannot use caller-managed state",
-                    self.name()
-                )
+            let reason = if self.tracks_answers() {
+                "tracks served answers"
             } else if tracks_calls {
-                format!(
-                    "algorithm {} tracks completed calls and cannot use caller-managed state",
-                    self.name()
-                )
+                "tracks completed calls"
             } else {
-                format!(
-                    "algorithm {} maintains process-local state and cannot use caller-managed state",
-                    self.name()
-                )
+                "maintains process-local state"
             };
+            let message = format!(
+                "algorithm {} {reason} and cannot use caller-managed state",
+                self.name()
+            );
             return Box::pin(futures::stream::once(std::future::ready(Err(
                 LibsyError::AlgorithmError { message },
             ))));
@@ -2503,12 +2501,46 @@ mod tests {
         ));
         assert!(stream.next().await.is_none());
 
+        struct DefaultLocalStateAlgo;
+
+        #[async_trait]
+        impl Algorithm for DefaultLocalStateAlgo {
+            fn name(&self) -> &str {
+                "default_local"
+            }
+
+            async fn route(
+                self: Arc<Self>,
+                _driver: Driver,
+                request: Request,
+            ) -> Result<RoutingOutcome> {
+                Ok(RoutingOutcome::route_to("m".into(), vec![], request))
+            }
+        }
+
+        let local_algo: Arc<dyn Algorithm> = Arc::new(DefaultLocalStateAlgo);
+        let mut local_stream = local_algo.run_stream_with_host_state(
+            request(),
+            Arc::new(RuntimeModels::default()),
+            State::default(),
+        );
+        assert!(matches!(
+            local_stream.next().await,
+            Some(Err(LibsyError::AlgorithmError { message }))
+                if message.contains("maintains process-local state")
+        ));
+        assert!(local_stream.next().await.is_none());
+
         struct RequestDependentCallTracker;
 
         #[async_trait]
         impl Algorithm for RequestDependentCallTracker {
             fn name(&self) -> &str {
                 "call_tracker"
+            }
+
+            fn supports_host_state(&self) -> bool {
+                true
             }
 
             fn tracks_calls(&self, request: &Request) -> bool {

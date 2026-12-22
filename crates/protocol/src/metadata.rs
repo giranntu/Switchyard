@@ -265,6 +265,23 @@ impl Metadata {
             agent_id,
         })
     }
+
+    /// Whether `name` is a correlation or lineage header read by [`Self::from_headers`].
+    pub fn is_correlation_header(name: &str) -> bool {
+        [
+            USER_AGENT_HEADER,
+            SWITCHYARD_IS_SUBAGENT_HEADER,
+            CLAUDE_PARENT_AGENT_ID_HEADER,
+        ]
+        .iter()
+        .any(|header| name.eq_ignore_ascii_case(header))
+            || HEADER_CONFIG.iter().any(|(_, paths)| {
+                paths.iter().any(|path| {
+                    let header = path.split('.').next().unwrap_or(path);
+                    name.eq_ignore_ascii_case(header)
+                })
+            })
+    }
 }
 
 /// Identifies a conversation stream for per-session routing state.
@@ -274,9 +291,7 @@ impl Metadata {
 ///
 /// Use [`Metadata::session_key`] to build a key from request metadata; it filters empty
 /// IDs and returns `None` for sub-agents that lack an `agent_id`.
-#[derive(
-    Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize,
-)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SessionKey {
     /// Stable identifier for the session or conversation.
     pub session_id: String,
@@ -296,22 +311,25 @@ impl SessionKey {
         }
     }
 
+    fn from_metadata(metadata: &Metadata) -> Option<(Self, bool)> {
+        Some((
+            metadata.session_key()?,
+            metadata.session_final == Some(true),
+        ))
+    }
+
     /// Extracts the storage key and whether `request` marks the final turn.
     ///
     /// Returns `None` when `request` carries no session ID or comes from an
     /// unidentifiable sub-agent (`is_subagent` without `agent_id`).
     pub fn from_request(request: &crate::Request) -> Option<(Self, bool)> {
-        let metadata = request.metadata.as_ref()?;
-        let key = metadata.session_key()?;
-        Some((key, metadata.session_final == Some(true)))
+        Self::from_metadata(request.metadata.as_ref()?)
     }
 
     /// Normalizes `headers` with [`Metadata::from_headers`] and extracts the storage key
     /// and final-turn flag.
     pub fn from_headers(headers: &http::HeaderMap) -> Option<(Self, bool)> {
-        let metadata = Metadata::from_headers(headers);
-        let key = metadata.session_key()?;
-        Some((key, metadata.session_final == Some(true)))
+        Self::from_metadata(&Metadata::from_headers(headers))
     }
 }
 

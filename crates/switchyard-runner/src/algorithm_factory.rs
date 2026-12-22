@@ -193,7 +193,7 @@ impl ConfiguredAlgorithm {
             .is_some_and(ConfiguredEligibility::has_task_state)
         {
             return Err(LlmClientError::InvalidRequest {
-                message: "task-scoped target eligibility retains requirements in process memory and cannot use caller-managed state; use request-scoped eligibility and supply accumulated labels on each turn".into(),
+                message: "task-scoped target eligibility requires in-memory state; use request scope and send all required labels on each turn".into(),
             }
             .into());
         }

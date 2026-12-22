@@ -1109,7 +1109,6 @@ mod tests {
         Ok(())
     }
 
-    /// Non-transport aggregation failures remain typed and do not silently change targets.
     #[tokio::test]
     async fn caller_state_carries_escalation_and_deescalation_across_pods() -> Result<()> {
         use crate::core::testing::test_drive_with_host_state;
@@ -1195,6 +1194,7 @@ mod tests {
         Ok(())
     }
 
+    /// Non-transport aggregation failures remain typed and do not silently change targets.
     #[tokio::test]
     async fn preserves_non_transport_stream_errors() -> Result<()> {
         let serve = |target: ModelId, _request: Request| async move {

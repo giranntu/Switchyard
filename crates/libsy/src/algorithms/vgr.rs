@@ -125,7 +125,7 @@ impl Algorithm for Vgr {
     }
 
     fn supports_host_state(&self) -> bool {
-        self.route.supports_host_state()
+        false
     }
 
     async fn observe_answer(&self, session_key: &SessionKey, answer: AnswerSummary) {
