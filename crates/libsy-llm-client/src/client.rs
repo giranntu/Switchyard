@@ -1590,6 +1590,9 @@ fn is_forwardable_header(name: &str, headers: &HeaderMap) -> bool {
 }
 
 fn is_secret_header(name: &str, value: &str) -> bool {
+    if value.is_empty() {
+        return false;
+    }
     let lower = name.to_ascii_lowercase();
     if [
         "x-request-id",
@@ -1606,10 +1609,6 @@ fn is_secret_header(name: &str, value: &str) -> bool {
     ]
     .contains(&lower.as_str())
     {
-        return false;
-    }
-    let non_flag_secret = value.len() >= 4 && !matches!(value, "true" | "false" | "null");
-    if !non_flag_secret {
         return false;
     }
     let credential_named = lower.split(['-', '_']).any(|segment| {
@@ -1646,13 +1645,49 @@ fn is_secret_header(name: &str, value: &str) -> bool {
     {
         return false;
     }
-    true
+    value.len() >= 4 && !matches!(value, "true" | "false" | "null")
+}
+
+fn replace_bounded_token(text: &str, token: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let tok = token.as_bytes();
+    let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0usize;
+    let mut changed = false;
+    while let Some(rel) = text[cursor..].find(token) {
+        let start = cursor + rel;
+        let end = start + tok.len();
+        let left_ok = start == 0 || !is_word(bytes[start - 1]);
+        let right_ok = end == bytes.len() || !is_word(bytes[end]);
+        if left_ok && right_ok {
+            out.push_str(&text[cursor..start]);
+            out.push_str("[REDACTED]");
+            cursor = end;
+            changed = true;
+        } else {
+            let step = text[start..].chars().next().map_or(1, char::len_utf8);
+            out.push_str(&text[cursor..start + step]);
+            cursor = start + step;
+        }
+    }
+    if !changed {
+        return None;
+    }
+    out.push_str(&text[cursor..]);
+    Some(out)
 }
 
 fn replace_secrets(text: &mut String, secrets: &[&str]) -> bool {
     let mut changed = false;
     for secret in secrets {
-        if text.contains(secret) {
+        let short_or_literal = secret.len() < 4 || matches!(*secret, "true" | "false" | "null");
+        if short_or_literal {
+            if let Some(replaced) = replace_bounded_token(text, secret) {
+                *text = replaced;
+                changed = true;
+            }
+        } else if text.contains(secret) {
             *text = text.replace(secret, "[REDACTED]");
             changed = true;
         }
@@ -1763,9 +1798,7 @@ fn redact_forwarded_headers(
         }
         return body;
     }
-    for secret in secrets {
-        body = body.replace(secret, "[REDACTED]");
-    }
+    let _ = replace_secrets(&mut body, &secrets);
     body
 }
 
@@ -5140,20 +5173,25 @@ mod tests {
             "x-stainless-timeout",
             http::HeaderValue::from_static("30000"),
         );
+        headers.insert("x-pin", http::HeaderValue::from_static("123"));
         let metadata = Metadata {
             http_headers: Some(headers),
             ..Default::default()
         };
         let body = json!({
             "error": {
-                "message": "bad upstream auth relay-secret-42 / sy-key-99 on sess-12345 within 30000ms"
+                "message": "bad upstream auth relay-secret-42 / sy-key-99 / pin 123 on sess-12345 within 30000ms (limit 123000)",
+                "retryable": true
             }
         })
         .to_string();
         let scrubbed = redact_forwarded_headers(body, Some(&metadata), true);
         assert!(!scrubbed.contains("relay-secret-42"));
         assert!(!scrubbed.contains("sy-key-99"));
+        assert!(!scrubbed.contains("pin 123"));
         assert!(scrubbed.contains("sess-12345"));
         assert!(scrubbed.contains("30000ms"));
+        assert!(scrubbed.contains("123000"));
+        assert!(scrubbed.contains("\"retryable\":true"));
     }
 }
