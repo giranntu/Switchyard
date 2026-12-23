@@ -519,7 +519,8 @@ impl TranslatingLlmClient {
         let result = self
             .send_with_retries(&url, backend, &body, metadata, target_name, streaming)
             .await;
-        // Keep quota failures request-local when forwarding auth or returning 429 to callers.
+        // Classify retry and cooldown against the unredacted error, then scrub
+        // outward bodies before returning to the caller.
         if let Some(until) = unavailable_until
             && let Err(error) = &result
             && is_transient_failure(error)
@@ -530,7 +531,26 @@ impl TranslatingLlmClient {
             until.fetch_max(deadline, Ordering::Relaxed);
         }
         // Let cooldown expire naturally; a successful in-flight call may overlap a newer failure.
-        result
+        result.map_err(|mut error| {
+            match &mut error {
+                LlmClientError::UpstreamHttp { body, .. } => {
+                    *body = redact_forwarded_headers(
+                        std::mem::take(body),
+                        metadata,
+                        backend.is_forwarding_auth(),
+                    );
+                }
+                LlmClientError::ContextWindowExceeded { message, .. } => {
+                    *message = redact_forwarded_headers(
+                        std::mem::take(message),
+                        metadata,
+                        backend.is_forwarding_auth(),
+                    );
+                }
+                _ => {}
+            }
+            error
+        })
     }
 
     // Sends the encoded body, retrying retryable failures within the backend's retry budget.
@@ -759,7 +779,6 @@ impl TranslatingLlmClient {
                 });
             }
         };
-        let body = redact_forwarded_headers(body, metadata, backend.is_forwarding_auth());
         metrics::record_upstream_attempt(Some(status.as_u16()));
         let error =
             if status == reqwest::StatusCode::BAD_REQUEST && backend.is_context_overflow(&body) {
@@ -1031,17 +1050,16 @@ fn first_event_overflow(
     first: &Result<LlmResponseStreamEvent>,
     backend: &Backend,
 ) -> Option<String> {
-    first
-        .as_ref()
-        .ok()?
-        .normalized()
-        .iter()
-        .find_map(|chunk| match chunk {
-            LlmResponseChunk::StreamError { message } if backend.is_context_overflow(message) => {
-                Some(message.clone())
-            }
-            _ => None,
-        })
+    let event = first.as_ref().ok()?;
+    if event.is_content_policy_violation() {
+        return None;
+    }
+    event.normalized().iter().find_map(|chunk| match chunk {
+        LlmResponseChunk::StreamError { message } if backend.is_context_overflow(message) => {
+            Some(message.clone())
+        }
+        _ => None,
+    })
 }
 
 // Uses Retry-After when supplied, capped so an upstream cannot stall a request indefinitely.
@@ -1180,19 +1198,28 @@ fn rejects_template_options(error: &LlmClientError) -> bool {
         return false;
     }
     let parsed = serde_json::from_str::<Value>(body).ok();
-    let error = parsed.as_ref().and_then(|value| value.get("error"));
-    let message = match &parsed {
-        Some(_) => error
-            .and_then(|error| error.get("message"))
+    let envelope = parsed
+        .as_ref()
+        .filter(|value| value.is_object())
+        .map(|value| {
+            value
+                .get("error")
+                .filter(|err| err.is_object())
+                .unwrap_or(value)
+        });
+    let message = match envelope {
+        Some(error) => error
+            .get("message")
             .and_then(Value::as_str)
+            .or_else(|| error.get("error").and_then(Value::as_str))
             .unwrap_or_default(),
         None => body,
     }
     .to_ascii_lowercase();
-    let field = error
+    let field = envelope
         .and_then(|error| error.get("param"))
         .and_then(Value::as_str);
-    let code = error
+    let code = envelope
         .and_then(|error| error.get("code"))
         .and_then(Value::as_str);
     (field == Some("chat_template_kwargs") || message.contains("chat_template_kwargs"))
@@ -1556,6 +1583,184 @@ fn is_forwardable_header(name: &str, headers: &HeaderMap) -> bool {
         })
 }
 
+fn is_secret_header(name: &str, value: &str) -> bool {
+    if value.is_empty() {
+        return false;
+    }
+    let lower = name.to_ascii_lowercase();
+    if [
+        "x-request-id",
+        "x-client-request-id",
+        "x-session-id",
+        "session-id",
+        "thread-id",
+        "x-task-id",
+        "x-initiator",
+        "user-agent",
+        "accept",
+        "anthropic-version",
+        "openai-beta",
+    ]
+    .contains(&lower.as_str())
+    {
+        return false;
+    }
+    let credential_named = lower.split(['-', '_']).any(|segment| {
+        matches!(
+            segment,
+            "authorization"
+                | "cookie"
+                | "key"
+                | "apikey"
+                | "token"
+                | "secret"
+                | "auth"
+                | "pin"
+                | "cred"
+                | "credential"
+                | "credentials"
+                | "password"
+                | "bearer"
+        )
+    });
+    if credential_named {
+        return true;
+    }
+    if [
+        "x-stainless-",
+        "x-switchyard-",
+        "x-claude-code-",
+        "x-codex-",
+        "x-dynamo-",
+        "x-nemo-relay-",
+    ]
+    .iter()
+    .any(|prefix| lower.starts_with(prefix))
+    {
+        return false;
+    }
+    value.len() >= 4 && !matches!(value, "true" | "false" | "null")
+}
+
+fn replace_bounded_token(text: &str, token: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let tok = token.as_bytes();
+    let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0usize;
+    let mut changed = false;
+    while let Some(rel) = text[cursor..].find(token) {
+        let start = cursor + rel;
+        let end = start + tok.len();
+        let left_ok = start == 0 || !is_word(bytes[start - 1]);
+        let right_ok = end == bytes.len() || !is_word(bytes[end]);
+        if left_ok && right_ok {
+            out.push_str(&text[cursor..start]);
+            out.push_str("[REDACTED]");
+            cursor = end;
+            changed = true;
+        } else {
+            let step = text[start..].chars().next().map_or(1, char::len_utf8);
+            out.push_str(&text[cursor..start + step]);
+            cursor = start + step;
+        }
+    }
+    if !changed {
+        return None;
+    }
+    out.push_str(&text[cursor..]);
+    Some(out)
+}
+
+fn replace_secrets(text: &mut String, secrets: &[&str]) -> bool {
+    let mut changed = false;
+    for secret in secrets {
+        let short_or_literal = secret.len() < 4 || matches!(*secret, "true" | "false" | "null");
+        if short_or_literal {
+            if let Some(replaced) = replace_bounded_token(text, secret) {
+                *text = replaced;
+                changed = true;
+            }
+        } else if text.contains(secret) {
+            *text = text.replace(secret, "[REDACTED]");
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn disambiguate_redacted_key(
+    base: String,
+    reserved: &std::collections::HashSet<String>,
+    existing: &serde_json::Map<String, Value>,
+) -> String {
+    if !reserved.contains(&base) && !existing.contains_key(&base) {
+        return base;
+    }
+    let mut suffix = 2usize;
+    loop {
+        let candidate = if base == "[REDACTED]" {
+            format!("[REDACTED_{suffix}]")
+        } else {
+            format!("{base}_{suffix}")
+        };
+        if !reserved.contains(&candidate) && !existing.contains_key(&candidate) {
+            return candidate;
+        }
+        suffix += 1;
+    }
+}
+
+fn redact_json_value(value: &mut Value, secrets: &[&str]) -> bool {
+    match value {
+        Value::String(text) => replace_secrets(text, secrets),
+        Value::Number(num) => {
+            let rendered = num.to_string();
+            if rendered.len() >= 4 && secrets.contains(&rendered.as_str()) {
+                *value = Value::String("[REDACTED]".to_string());
+                return true;
+            }
+            false
+        }
+        Value::Array(items) => items.iter_mut().fold(false, |changed, item| {
+            redact_json_value(item, secrets) | changed
+        }),
+        Value::Object(map) => {
+            let entries = std::mem::take(map);
+            let mut prepared = Vec::with_capacity(entries.len());
+            let mut reserved = std::collections::HashSet::with_capacity(entries.len());
+            let mut changed = false;
+            for (orig_key, mut val) in entries {
+                // Keep explicit policy-denial envelopes intact for downstream routing rules.
+                let is_policy_marker = (orig_key == "error" && val.is_object())
+                    || (orig_key == "code" && val.as_str() == Some("content_policy_violation"));
+                let mut key = orig_key.clone();
+                if !is_policy_marker {
+                    changed |= replace_secrets(&mut key, secrets);
+                }
+                let was_redacted = key != orig_key;
+                if !was_redacted {
+                    reserved.insert(key.clone());
+                }
+                if !(orig_key == "code" && val.as_str() == Some("content_policy_violation")) {
+                    changed |= redact_json_value(&mut val, secrets);
+                }
+                prepared.push((was_redacted, key, val));
+            }
+            for (was_redacted, key, val) in prepared {
+                let final_key = if was_redacted {
+                    disambiguate_redacted_key(key, &reserved, map)
+                } else {
+                    key
+                };
+                map.insert(final_key, val);
+            }
+            changed
+        }
+        Value::Null | Value::Bool(_) => false,
+    }
+}
+
 // Unknown application headers can carry credentials when auth forwarding is enabled.
 fn redact_forwarded_headers(
     mut body: String,
@@ -1568,17 +1773,26 @@ fn redact_forwarded_headers(
     let Some(headers) = metadata.and_then(|metadata| metadata.http_headers.as_ref()) else {
         return body;
     };
-    for (name, value) in headers {
-        if !is_forwardable_header(name.as_str(), headers) {
-            continue;
-        }
-        let Ok(value) = value.to_str() else {
-            continue;
-        };
-        if !value.is_empty() {
-            body = body.replace(value, "[REDACTED]");
-        }
+    let mut secrets: Vec<&str> = headers
+        .iter()
+        .filter(|(name, _)| is_forwardable_header(name.as_str(), headers))
+        .filter_map(|(name, value)| {
+            let value = value.to_str().ok()?;
+            is_secret_header(name.as_str(), value).then_some(value)
+        })
+        .collect();
+    if secrets.is_empty() {
+        return body;
     }
+    secrets.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    secrets.dedup();
+    if let Ok(mut parsed) = serde_json::from_str::<Value>(&body) {
+        if redact_json_value(&mut parsed, &secrets) {
+            return parsed.to_string();
+        }
+        return body;
+    }
+    let _ = replace_secrets(&mut body, &secrets);
     body
 }
 
@@ -4663,5 +4877,315 @@ mod tests {
             assert_eq!(calls.load(Ordering::SeqCst), 2);
         }
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn forward_auth_short_headers_preserve_context_overflow_and_json_structure()
+    -> std::result::Result<(), Box<dyn Error + Sync + Send + 'static>> {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+                "error": {
+                    "code": "context_length_exceeded",
+                    "message": "Limit 30000 exceeded for Bearer synthetic-caller-4971",
+                },
+                "retryable": true,
+            })))
+            .mount(&server)
+            .await;
+
+        let mut backend = config_with_retries(&format!("{}/v1", server.uri()), 0);
+        backend.forward_auth = true;
+        let client = TranslatingLlmClient::new(&[ModelConfig::new(
+            "gpt",
+            Backend::OpenAiChat(backend),
+            None,
+        )])?;
+
+        let mut headers = http::HeaderMap::new();
+        headers.insert(
+            "authorization",
+            http::HeaderValue::from_static("Bearer synthetic-caller-4971"),
+        );
+        headers.insert(
+            "x-custom-hint",
+            http::HeaderValue::from_static("context_length_exceeded"),
+        );
+        headers.insert("x-flag", http::HeaderValue::from_static("true"));
+        headers.insert(
+            "x-stainless-retry-count",
+            http::HeaderValue::from_static("0"),
+        );
+
+        let raw = json!({
+            "model": "gpt",
+            "messages": [{"role": "user", "content": "hello"}],
+        });
+        let err = client
+            .call_rewrite_model(
+                wire_request(raw, Some(headers), WireFormat::OpenAiChat)?,
+                Some(&ModelId::from("gpt")),
+            )
+            .await
+            .err()
+            .expect("expected context window overflow");
+
+        let LlmClientError::ContextWindowExceeded { message, .. } = err else {
+            panic!("expected ContextWindowExceeded, got {err:?}");
+        };
+        assert!(!message.contains("synthetic-caller-4971"), "{message}");
+        let parsed: Value = serde_json::from_str(&message)?;
+        assert_eq!(parsed["retryable"], Value::Bool(true));
+        assert!(
+            parsed["error"]["message"]
+                .as_str()
+                .is_some_and(|text| text.contains("Limit 30000")),
+            "short retry-count header must not corrupt digits: {message}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn flat_backend_error_envelope_triggers_template_option_retry()
+    -> std::result::Result<(), Box<dyn Error + Sync + Send + 'static>> {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(move |request: &wiremock::Request| {
+                let body: Value = serde_json::from_slice(&request.body).expect("request JSON");
+                if body.get("chat_template_kwargs").is_some() {
+                    ResponseTemplate::new(400).set_body_json(json!({
+                        "object": "error",
+                        "code": 400,
+                        "param": "chat_template_kwargs",
+                        "message": "Unknown parameter: chat_template_kwargs",
+                        "type": "BadRequestError",
+                    }))
+                } else {
+                    chat_success_response()
+                }
+            })
+            .mount(&server)
+            .await;
+
+        let mut backend = config_with_retries(&format!("{}/v1", server.uri()), 0);
+        backend.forward_auth = true;
+        let client = TranslatingLlmClient::new(&[ModelConfig::new(
+            "gpt",
+            Backend::OpenAiChat(backend),
+            None,
+        )])?;
+        let mut headers = http::HeaderMap::new();
+        headers.insert(
+            "x-client-hint",
+            http::HeaderValue::from_static("chat_template_kwargs"),
+        );
+        let raw = json!({
+            "model": "gpt",
+            "messages": [{"role": "user", "content": "Say Ready."}],
+            "chat_template_kwargs": {"enable_thinking": false},
+        });
+        let response = client
+            .call_rewrite_model(
+                wire_request(raw, Some(headers), WireFormat::OpenAiChat)?,
+                Some(&ModelId::from("gpt")),
+            )
+            .await?;
+        assert_eq!(
+            completion_text(&response.llm_response.into_agg().await?),
+            "recovered"
+        );
+        let calls = server.received_requests().await.ok_or("missing requests")?;
+        assert_eq!(calls.len(), 2);
+        let second_body: Value = serde_json::from_slice(&calls[1].body)?;
+        assert!(second_body.get("chat_template_kwargs").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn redaction_preserves_distinct_error_fields_and_masks_matching_numbers()
+    -> std::result::Result<(), Box<dyn Error + Sync + Send + 'static>> {
+        let mut headers = http::HeaderMap::new();
+        headers.insert("x-k1", http::HeaderValue::from_static("message"));
+        headers.insert("x-k2", http::HeaderValue::from_static("type"));
+        headers.insert("x-pin", http::HeaderValue::from_static("84920411"));
+        let meta = Metadata {
+            http_headers: Some(headers),
+            ..Metadata::default()
+        };
+        let raw_json = json!({
+            "error": {
+                "[REDACTED]": "existing-marker",
+                "message": "bad input",
+                "type": "invalid_request_error",
+                "echoed_pin": 84920411,
+                "code": 400,
+            }
+        })
+        .to_string();
+        let scrubbed: Value =
+            serde_json::from_str(&redact_forwarded_headers(raw_json, Some(&meta), true))?;
+        let obj = scrubbed["error"]
+            .as_object()
+            .ok_or("missing error object")?;
+        assert_eq!(obj.get("[REDACTED]"), Some(&json!("existing-marker")));
+        assert_eq!(obj.get("[REDACTED_2]"), Some(&json!("bad input")));
+        assert_eq!(
+            obj.get("[REDACTED_3]"),
+            Some(&json!("invalid_request_error"))
+        );
+        assert_eq!(obj.get("echoed_pin"), Some(&json!("[REDACTED]")));
+        assert_eq!(obj.get("code"), Some(&json!(400)));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn policy_denial_survives_redaction_for_downstream_checks()
+    -> std::result::Result<(), Box<dyn Error + Sync + Send + 'static>> {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+                "error": {
+                    "code": "content_policy_violation",
+                    "message": "request blocked by content policy for context window input",
+                }
+            })))
+            .mount(&server)
+            .await;
+        let mut backend = config_with_retries(&format!("{}/v1", server.uri()), 0);
+        backend.forward_auth = true;
+        let client = TranslatingLlmClient::new(&[ModelConfig::new(
+            "gpt",
+            Backend::OpenAiChat(backend),
+            None,
+        )])?;
+        let mut headers = http::HeaderMap::new();
+        headers.insert("x-note", http::HeaderValue::from_static("context window"));
+        headers.insert("x-tag", http::HeaderValue::from_static("policy"));
+        headers.insert("x-field", http::HeaderValue::from_static("error"));
+        let err = client
+            .call_rewrite_model(
+                wire_request(
+                    json!({"model": "gpt", "messages": [{"role": "user", "content": "hi"}]}),
+                    Some(headers),
+                    WireFormat::OpenAiChat,
+                )?,
+                Some(&ModelId::from("gpt")),
+            )
+            .await
+            .err()
+            .expect("policy denial must fail");
+        let LlmClientError::UpstreamHttp { status, body, .. } = err else {
+            panic!("expected UpstreamHttp, got {err:?}");
+        };
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let parsed: Value = serde_json::from_str(&body)?;
+        assert_eq!(parsed["error"]["code"], json!("content_policy_violation"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn attachment_rejection_skips_retry_and_cooldown_when_redacted()
+    -> std::result::Result<(), Box<dyn Error + Sync + Send + 'static>> {
+        let server = MockServer::start().await;
+        let seen = Arc::new(AtomicUsize::new(0));
+        let seen_clone = Arc::clone(&seen);
+        Mock::given(method("POST"))
+            .respond_with(move |_req: &wiremock::Request| {
+                if seen_clone.fetch_add(1, Ordering::SeqCst) == 0 {
+                    ResponseTemplate::new(500).set_body_json(json!({
+                        "error": {
+                            "message": "invalid image payload",
+                            "type": "server_error",
+                        }
+                    }))
+                } else {
+                    chat_success_response()
+                }
+            })
+            .mount(&server)
+            .await;
+        let backend = HttpBackendConfig {
+            forward_auth: true,
+            failure_cooldown: Duration::from_secs(60),
+            ..config_with_retries(&format!("{}/v1", server.uri()), 2)
+        };
+        let client = TranslatingLlmClient::new(&[ModelConfig::new(
+            "gpt",
+            Backend::OpenAiChat(backend),
+            None,
+        )])?;
+        let mut headers = http::HeaderMap::new();
+        headers.insert("x-echo", http::HeaderValue::from_static("image"));
+        let err = client
+            .call_rewrite_model(
+                wire_request(
+                    json!({"model": "gpt", "messages": [{"role": "user", "content": "check"}]}),
+                    Some(headers),
+                    WireFormat::OpenAiChat,
+                )?,
+                Some(&ModelId::from("gpt")),
+            )
+            .await
+            .err()
+            .expect("attachment rejection must fail without retry");
+        assert!(matches!(
+            err,
+            LlmClientError::UpstreamHttp {
+                status: StatusCode::INTERNAL_SERVER_ERROR,
+                ..
+            }
+        ));
+        assert_eq!(seen.load(Ordering::SeqCst), 1);
+
+        let healthy = client
+            .call_rewrite_model(request_for(Some("gpt"), false), None)
+            .await?;
+        assert_eq!(
+            completion_text(&healthy.llm_response.into_agg().await?),
+            "recovered"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn credential_named_headers_under_telemetry_prefixes_are_redacted() {
+        let mut headers = http::HeaderMap::new();
+        headers.insert(
+            "x-nemo-relay-token",
+            http::HeaderValue::from_static("relay-secret-42"),
+        );
+        headers.insert(
+            "x-switchyard-api-key",
+            http::HeaderValue::from_static("sy-key-99"),
+        );
+        headers.insert(
+            "x-nemo-relay-session-id",
+            http::HeaderValue::from_static("sess-12345"),
+        );
+        headers.insert(
+            "x-stainless-timeout",
+            http::HeaderValue::from_static("30000"),
+        );
+        headers.insert("x-pin", http::HeaderValue::from_static("123"));
+        let metadata = Metadata {
+            http_headers: Some(headers),
+            ..Default::default()
+        };
+        let body = json!({
+            "error": {
+                "message": "bad upstream auth relay-secret-42 / sy-key-99 / pin 123 on sess-12345 within 30000ms (limit 123000)",
+                "retryable": true
+            }
+        })
+        .to_string();
+        let scrubbed = redact_forwarded_headers(body, Some(&metadata), true);
+        assert!(!scrubbed.contains("relay-secret-42"));
+        assert!(!scrubbed.contains("sy-key-99"));
+        assert!(!scrubbed.contains("pin 123"));
+        assert!(scrubbed.contains("sess-12345"));
+        assert!(scrubbed.contains("30000ms"));
+        assert!(scrubbed.contains("123000"));
+        assert!(scrubbed.contains("\"retryable\":true"));
     }
 }

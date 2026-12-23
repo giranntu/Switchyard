@@ -133,6 +133,24 @@ pub enum LlmClientError {
 }
 
 impl LlmClientError {
+    /// Whether the provider rejected the request with an explicit `content_policy_violation` code.
+    pub fn is_content_policy_violation(&self) -> bool {
+        let Self::UpstreamHttp { body, .. } = self else {
+            return false;
+        };
+        serde_json::from_str::<serde_json::Value>(body)
+            .ok()
+            .and_then(|value| {
+                value
+                    .get("error")
+                    .unwrap_or(&value)
+                    .get("code")
+                    .and_then(|code| code.as_str())
+                    .map(|code| code == "content_policy_violation")
+            })
+            .unwrap_or(false)
+    }
+
     /// Whether the provider reports unreadable or unsupported input media.
     ///
     /// Some providers report these deterministic request failures as HTTP 500.
