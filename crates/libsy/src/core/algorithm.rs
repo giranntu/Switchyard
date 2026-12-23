@@ -84,6 +84,14 @@ impl RuntimeModels {
         self
     }
 
+    /// Supplies fallback serving pool identities for targets without an explicit mapping.
+    pub fn with_default_serving_pools(mut self, pools: HashMap<ModelId, ModelId>) -> Self {
+        for (target, pool) in pools {
+            self.serving_pools.entry(target).or_insert(pool);
+        }
+        self
+    }
+
     /// Whether two routing targets resolve to the same physical serving pool.
     pub fn same_serving_pool(&self, left: &ModelId, right: &ModelId) -> bool {
         if left == right {

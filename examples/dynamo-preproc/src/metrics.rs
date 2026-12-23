@@ -184,7 +184,16 @@ impl MetricsState {
         let mut pools = Vec::with_capacity(models.len());
         let mut target_to_pool = HashMap::new();
         for (idx, model) in models.iter().enumerate() {
-            let targets = runner.targets_for_provider_model(&model.model);
+            let mut targets = runner.targets_for_provider_model(&model.model);
+            if targets.is_empty() && runner.has_target(&model.model) {
+                targets.push(model.model.clone());
+            }
+            if targets.is_empty() {
+                tracing::warn!(
+                    model = %model.model,
+                    "METRICS_CONFIG model matches no route target provider id; spillover signals unavailable"
+                );
+            }
             for target in &targets {
                 target_to_pool.insert(target.clone(), idx);
             }

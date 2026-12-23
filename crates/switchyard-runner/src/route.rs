@@ -134,7 +134,7 @@ impl Route {
                     .map(|target| (ModelId::from(target.target.as_str()), target.model.clone()))
                     .collect(),
             )
-            .with_serving_pools(
+            .with_default_serving_pools(
                 targets
                     .iter()
                     .map(|target| {

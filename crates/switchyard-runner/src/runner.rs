@@ -133,6 +133,13 @@ impl Runner {
         matched.into_keys().collect()
     }
 
+    /// Whether any route registers `target` as a routing target key.
+    pub fn has_target(&self, target: &ModelId) -> bool {
+        self.routes
+            .iter()
+            .any(|(_, route)| route.decision_targets().any(|(id, _)| id == target))
+    }
+
     /// Shares the deployment's rate table with its routing algorithms.
     pub fn set_pricing(&mut self, pricing: Arc<Pricing>) {
         for (_, route) in &mut self.routes {
