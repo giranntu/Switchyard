@@ -143,7 +143,8 @@ impl LlmClientError {
             .and_then(|value| {
                 value
                     .get("error")
-                    .and_then(|error| error.get("code"))
+                    .unwrap_or(&value)
+                    .get("code")
                     .and_then(|code| code.as_str())
                     .map(|code| code == "content_policy_violation")
             })
