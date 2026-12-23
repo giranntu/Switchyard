@@ -84,16 +84,18 @@ pub struct PrefillRouterAlgo {
 
 struct ReleaseSessionOnDrop<'a> {
     affinity: &'a AffinityRouter,
-    session: Option<String>,
+    active_session: Option<String>,
+    ended_session: Option<String>,
     observed_epoch: u64,
 }
 
 impl Drop for ReleaseSessionOnDrop<'_> {
     fn drop(&mut self) {
-        if let Some(session) = self.session.take() {
-            self.affinity
-                .release_session_at_epoch(&session, self.observed_epoch);
-        }
+        self.affinity.finish_turn(
+            self.active_session.as_deref(),
+            self.ended_session.as_deref(),
+            self.observed_epoch,
+        );
     }
 }
 
@@ -161,7 +163,13 @@ impl Algorithm for PrefillRouterAlgo {
         driver: Driver,
         request: Request,
     ) -> libsy::Result<RoutingOutcome> {
-        let observed_epoch = self.affinity.current_epoch();
+        let active_session = request
+            .metadata
+            .as_ref()
+            .and_then(|metadata| metadata.session_id.as_deref())
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned);
+        let observed_epoch = self.affinity.begin_turn(active_session.as_deref());
         let ended = request
             .metadata
             .as_ref()
@@ -178,7 +186,8 @@ impl Algorithm for PrefillRouterAlgo {
             .map(str::to_owned);
         let _release = ReleaseSessionOnDrop {
             affinity: &self.affinity,
-            session: ended,
+            active_session,
+            ended_session: ended,
             observed_epoch,
         };
         self.route_inner(driver, request, observed_epoch).await
