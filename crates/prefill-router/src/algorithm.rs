@@ -79,18 +79,20 @@ pub struct PrefillRouterAlgo {
     router: Arc<Mutex<PrefillRouter<AnyPrefillForward>>>,
     targets: Vec<ModelId>,
     default_target: ModelId,
-    affinity: AffinityRouter,
+    pub(crate) affinity: AffinityRouter,
 }
 
 struct ReleaseSessionOnDrop<'a> {
     affinity: &'a AffinityRouter,
     session: Option<String>,
+    observed_epoch: u64,
 }
 
 impl Drop for ReleaseSessionOnDrop<'_> {
     fn drop(&mut self) {
         if let Some(session) = self.session.take() {
-            self.affinity.release_session(&session);
+            self.affinity
+                .release_session_at_epoch(&session, self.observed_epoch);
         }
     }
 }
@@ -177,6 +179,7 @@ impl Algorithm for PrefillRouterAlgo {
         let _release = ReleaseSessionOnDrop {
             affinity: &self.affinity,
             session: ended,
+            observed_epoch,
         };
         self.route_inner(driver, request, observed_epoch).await
     }

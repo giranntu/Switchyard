@@ -580,6 +580,119 @@ async fn cancelled_queued_session_final_retires_session_despite_slow_turn() -> l
         "large"
     );
     assert_eq!(
+        selected(Arc::clone(&route), session_req(tool_continuation(), false)).await?,
+        "large"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn delayed_overlapping_final_cannot_clear_replacement_session_affinity() -> libsy::Result<()>
+{
+    use std::task::Poll;
+
+    struct BlockerForward {
+        entered_tx: Option<std::sync::mpsc::SyncSender<()>>,
+        release_rx: Option<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl PrefillForward for BlockerForward {
+        fn output_count(&self) -> usize {
+            2
+        }
+
+        fn forward(&mut self, prompts: &[String]) -> Result<Vec<Vec<f32>>> {
+            if let Some(tx) = self.entered_tx.take() {
+                let _ = tx.send(());
+            }
+            if let Some(rx) = self.release_rx.take() {
+                let _ = rx.recv();
+            }
+            Ok(prompts
+                .iter()
+                .map(|prompt| {
+                    if prompt.contains("follow-up") {
+                        vec![0.1, 0.9]
+                    } else {
+                        vec![0.8, 0.2]
+                    }
+                })
+                .collect())
+        }
+
+        fn unload(&mut self) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
+    let (release_tx, release_rx) = std::sync::mpsc::sync_channel(1);
+    let algo = build_prefill(BlockerForward {
+        entered_tx: Some(entered_tx),
+        release_rx: Some(release_rx),
+    })?;
+    let route: Arc<dyn Algorithm> = Arc::clone(&algo) as _;
+
+    let session_req = |messages: Vec<Message>, session_final: bool| Request {
+        llm_request: LlmRequest {
+            model: Some("auto".to_string()),
+            messages,
+            ..LlmRequest::default()
+        },
+        raw_request: None,
+        metadata: Some(switchyard_protocol::Metadata {
+            session_id: Some("sess-two-finals".to_string()),
+            session_final: Some(session_final),
+            ..switchyard_protocol::Metadata::default()
+        }),
+    };
+
+    let blocker = tokio::spawn(selected(
+        Arc::clone(&route),
+        Request {
+            llm_request: text_request(Some("auto".to_string()), "blocker"),
+            raw_request: None,
+            metadata: None,
+        },
+    ));
+    tokio::task::spawn_blocking(move || entered_rx.recv().expect("entered forward"))
+        .await
+        .expect("join");
+
+    let mut delayed_final = Box::pin(selected(
+        Arc::clone(&route),
+        session_req(vec![Message::text(Role::User, "follow-up old-final")], true),
+    ));
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(matches!(
+        std::future::Future::poll(delayed_final.as_mut(), &mut cx),
+        Poll::Pending
+    ));
+    tokio::task::yield_now().await;
+
+    assert_eq!(
+        selected(Arc::clone(&route), session_req(tool_continuation(), true)).await?,
+        "small"
+    );
+
+    let replacement_req = session_req(
+        vec![Message::text(Role::User, "follow-up replacement")],
+        false,
+    );
+    algo.affinity.record_decision_at_epoch(
+        &replacement_req,
+        &ModelId::from("large"),
+        None,
+        algo.affinity.current_epoch(),
+    );
+
+    drop(delayed_final);
+    tokio::task::yield_now().await;
+
+    release_tx.send(()).expect("release forward");
+    assert_eq!(blocker.await.expect("blocker join")?, "small");
+
+    assert_eq!(
         selected(route, session_req(tool_continuation(), false)).await?,
         "large"
     );

@@ -114,6 +114,13 @@ pub(crate) fn starts_user_turn(request: &Request) -> bool {
     initiated_by_user(request).unwrap_or_else(|| has_new_user_turn(&request.llm_request.messages))
 }
 
+#[derive(Default)]
+struct RetirementState {
+    clock: u64,
+    evicted_floor: u64,
+    watermarks: HashMap<String, u64>,
+}
+
 /// Retains a model per request identity and forces it on later matching requests.
 ///
 /// Register the same instance as both a processor and a classifier; the two roles share
@@ -140,7 +147,7 @@ pub struct AffinityRouter {
     /// single registered [`Arc`](std::sync::Arc); bounded by [`MAX_ASSIGNMENTS`].
     assignments: Mutex<HashMap<RoutingIdentity, (ModelId, Option<Category>)>>,
     /// Monotonic retirement clock and per-session watermarks blocking late pre-final writes.
-    retired_epochs: Mutex<(u64, HashMap<String, u64>)>,
+    retired_epochs: Mutex<RetirementState>,
     /// Whether the "no identity to key on" warning has already been emitted.
     unkeyed_warning_emitted: AtomicBool,
 }
@@ -183,13 +190,33 @@ impl AffinityRouter {
 
     /// Snapshots the monotonic retirement clock before an asynchronous routing decision begins.
     pub fn current_epoch(&self) -> u64 {
-        self.retired_epochs.lock().0
+        self.retired_epochs.lock().clock
     }
 
     /// Drops the assignments retained for `session`, including its sub-agents', and advances
     /// the session's retirement epoch so earlier in-flight turns cannot restore stale state.
     pub fn release_session(&self, session: &str) {
+        self.release_session_inner(session, None);
+    }
+
+    /// Drops the assignments retained for `session` unless another finalization already
+    /// retired `session` after `observed_epoch`.
+    pub fn release_session_at_epoch(&self, session: &str, observed_epoch: u64) {
+        self.release_session_inner(session, Some(observed_epoch));
+    }
+
+    fn release_session_inner(&self, session: &str, observed_epoch: Option<u64>) {
         let mut retired = self.retired_epochs.lock();
+        if let Some(observed) = observed_epoch {
+            let watermark = retired
+                .watermarks
+                .get(session)
+                .copied()
+                .unwrap_or(retired.evicted_floor);
+            if watermark > observed {
+                return;
+            }
+        }
         let mut assignments = self.assignments.lock();
         assignments.retain(|identity, _| match identity {
             RoutingIdentity::Session(id) | RoutingIdentity::Subagent { session: id, .. } => {
@@ -197,19 +224,20 @@ impl AffinityRouter {
             }
             RoutingIdentity::MessageHash(_) => true,
         });
-        if retired.1.len() >= MAX_ASSIGNMENTS
-            && !retired.1.contains_key(session)
-            && let Some(oldest) = retired
-                .1
+        if retired.watermarks.len() >= MAX_ASSIGNMENTS
+            && !retired.watermarks.contains_key(session)
+            && let Some((oldest_key, oldest_epoch)) = retired
+                .watermarks
                 .iter()
                 .min_by_key(|(_, epoch)| *epoch)
-                .map(|(key, _)| key.clone())
+                .map(|(key, epoch)| (key.clone(), *epoch))
         {
-            retired.1.remove(&oldest);
+            retired.watermarks.remove(&oldest_key);
+            retired.evicted_floor = retired.evicted_floor.max(oldest_epoch);
         }
-        retired.0 = retired.0.wrapping_add(1);
-        let epoch = retired.0;
-        retired.1.insert(session.to_string(), epoch);
+        retired.clock = retired.clock.saturating_add(1);
+        let epoch = retired.clock;
+        retired.watermarks.insert(session.to_string(), epoch);
     }
 
     /// Atomically records a decision unless `release_session` retired the session after `observed_epoch`.
@@ -224,10 +252,15 @@ impl AffinityRouter {
             return;
         };
         let retired = self.retired_epochs.lock();
-        if let RoutingIdentity::Session(id) | RoutingIdentity::Subagent { session: id, .. } = &key
-            && retired.1.get(id).copied().unwrap_or(0) > observed_epoch
-        {
-            return;
+        if let RoutingIdentity::Session(id) | RoutingIdentity::Subagent { session: id, .. } = &key {
+            let watermark = retired
+                .watermarks
+                .get(id)
+                .copied()
+                .unwrap_or(retired.evicted_floor);
+            if watermark > observed_epoch {
+                return;
+            }
         }
         let mut assignments = self.assignments.lock();
         let writable = self.release_on_user_turn || !assignments.contains_key(&key);
@@ -741,6 +774,29 @@ mod tests {
                 .first()
                 .map(|score| score.target.as_str()),
             Some("weak")
+        );
+
+        // Even after MAX_ASSIGNMENTS + 8 other session retirements evict `sess-evicted`'s
+        // watermark, a stale pre-retirement epoch cannot overwrite or clear a successor hold.
+        let stale_epoch = router.current_epoch();
+        router.release_session_at_epoch("sess-evicted", stale_epoch);
+        for idx in 0..(MAX_ASSIGNMENTS + 8) {
+            router.release_session(&format!("other-retired-{idx}"));
+        }
+        let fresh_epoch = router.current_epoch();
+        let mut fresh_req = request(Metadata {
+            session_id: Some("sess-evicted".to_string()),
+            ..Metadata::default()
+        });
+        router.record_decision_at_epoch(&fresh_req, &fixed_model("strong"), None, fresh_epoch);
+        router.record_decision_at_epoch(&fresh_req, &fixed_model("weak"), None, stale_epoch);
+        router.release_session_at_epoch("sess-evicted", stale_epoch);
+        assert_eq!(
+            scores(&router, &mut state, &mut fresh_req)
+                .await?
+                .first()
+                .map(|score| score.target.as_str()),
+            Some("strong")
         );
         Ok(())
     }
