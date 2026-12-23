@@ -36,11 +36,13 @@ impl InfraPolicy {
 
     fn evaluate(
         &self,
-        source: Option<(&switchyard_protocol::PoolLoad, u64)>,
-        destination: Option<(&switchyard_protocol::PoolLoad, u64)>,
+        signals: &InfraSignals,
+        source: &ModelId,
+        destination: &ModelId,
     ) -> Option<(bool, &'static str)> {
-        let (source, _) = source?;
-        let (load, local_inflight) = destination?;
+        let source = signals.get(source)?.load.as_ref()?;
+        let destination = signals.get(destination)?;
+        let load = destination.load.as_ref()?;
         let now = Instant::now();
         if [source, load].iter().any(|pool| {
             now.checked_duration_since(pool.sampled_at)
@@ -51,7 +53,9 @@ impl InfraPolicy {
         if source.min_waiting < self.min_waiting_requests {
             return Some((false, "small_pool_not_queued"));
         }
-        if load.max_waiting > 0 || load.running.max(local_inflight) >= self.max_capable_inflight {
+        if load.max_waiting > 0
+            || load.running.max(destination.local_inflight) >= self.max_capable_inflight
+        {
             return Some((false, "protect_capable_capacity"));
         }
         Some((true, "small_pool_queued"))
@@ -84,30 +88,16 @@ impl InfraPolicy {
                 message: "infra requires one efficient and one capable model".into(),
             });
         };
-        let efficient_pool = models.provider_model(efficient);
-        let capable_pool = models.provider_model(capable);
-        if outcome.selected_model_id()? != efficient || efficient_pool == capable_pool {
+        if outcome.selected_model_id()? != efficient || models.same_serving_pool(efficient, capable)
+        {
             return Ok(false);
         }
-        let lookup = |pool: &ModelId, target: &ModelId| {
-            let primary = signals.get(pool);
-            let alias = (pool != target).then(|| signals.get(target)).flatten();
-            let load = primary
-                .and_then(|entry| entry.load.as_ref())
-                .or_else(|| alias.and_then(|entry| entry.load.as_ref()))?;
-            let inflight = primary.map_or(0, |entry| entry.local_inflight)
-                + alias.map_or(0, |entry| entry.local_inflight);
-            Some((load, inflight))
-        };
         let (is_spillover, reason) = self
-            .evaluate(
-                lookup(efficient_pool, efficient),
-                lookup(capable_pool, capable),
-            )
+            .evaluate(signals, efficient, capable)
             .unwrap_or((false, "unknown_or_stale_signals"));
         tracing::info!(
-            task_model = %efficient_pool,
-            alternate_model = %capable_pool,
+            task_model = %models.provider_model(efficient),
+            alternate_model = %models.provider_model(capable),
             spillover = is_spillover,
             reason,
             "queue routing decision"
@@ -210,64 +200,8 @@ mod tests {
         invalid.min_waiting_requests = 0;
         assert!(invalid.validate().is_err());
 
-        // Provider model IDs resolve pool signals while preserving target-key outcomes,
-        // and never spill between two targets backed by the same physical model pool.
-        let aliased_models = RuntimeModels::new(
-            [
-                (Category::Efficient, vec!["qwen-small".into()]),
-                (Category::Capable, vec!["qwen-large".into()]),
-            ]
-            .into(),
-        )
-        .with_provider_models(
-            [
-                (
-                    ModelId::from("qwen-small"),
-                    ModelId::from("Qwen/Qwen3-0.6B"),
-                ),
-                (
-                    ModelId::from("qwen-large"),
-                    ModelId::from("Qwen/Qwen3-1.7B"),
-                ),
-            ]
-            .into(),
-        );
-        let pool_signals: InfraSignals = [
-            (
-                ModelId::from("Qwen/Qwen3-0.6B"),
-                ModelInfraSignals {
-                    load: Some(PoolLoad {
-                        sampled_at: Instant::now(),
-                        running: 1,
-                        min_waiting: 6,
-                        max_waiting: 6,
-                    }),
-                    local_inflight: 0,
-                },
-            ),
-            (
-                ModelId::from("Qwen/Qwen3-1.7B"),
-                ModelInfraSignals {
-                    load: Some(PoolLoad {
-                        sampled_at: Instant::now(),
-                        running: 0,
-                        min_waiting: 0,
-                        max_waiting: 0,
-                    }),
-                    local_inflight: 0,
-                },
-            ),
-        ]
-        .into();
-        let mut aliased_outcome =
-            RoutingOutcome::route_to("qwen-small".into(), vec![], request.clone());
-        assert!(
-            policy
-                .apply(&mut aliased_outcome, &aliased_models, &pool_signals)
-                .unwrap()
-        );
-        assert_eq!(aliased_outcome.selected_model_id().unwrap(), "qwen-large");
-
+        // Targets sharing a serving pool never spill to each other, whereas targets on
+        // distinct backends remain eligible even when they serve the same provider model ID.
         let shared_pool_models = RuntimeModels::new(
             [
                 (Category::Efficient, vec!["low-effort".into()]),
@@ -277,20 +211,58 @@ mod tests {
         )
         .with_provider_models(
             [
+                (ModelId::from("low-effort"), ModelId::from("Qwen/Qwen3-32B")),
+                (
+                    ModelId::from("high-effort"),
+                    ModelId::from("Qwen/Qwen3-32B"),
+                ),
+            ]
+            .into(),
+        )
+        .with_serving_pools(
+            [
                 (
                     ModelId::from("low-effort"),
-                    ModelId::from("Qwen/Qwen3-0.6B"),
+                    ModelId::from("dynamo\0Qwen/Qwen3-32B"),
                 ),
                 (
                     ModelId::from("high-effort"),
-                    ModelId::from("Qwen/Qwen3-0.6B"),
+                    ModelId::from("dynamo\0Qwen/Qwen3-32B"),
                 ),
             ]
             .into(),
         );
-        let mut shared_outcome =
-            RoutingOutcome::route_to("low-effort".into(), vec![], request.clone());
-        let split_alias_signals: InfraSignals = [
+        let split_backend_models = RuntimeModels::new(
+            [
+                (Category::Efficient, vec!["low-effort".into()]),
+                (Category::Capable, vec!["high-effort".into()]),
+            ]
+            .into(),
+        )
+        .with_provider_models(
+            [
+                (ModelId::from("low-effort"), ModelId::from("Qwen/Qwen3-32B")),
+                (
+                    ModelId::from("high-effort"),
+                    ModelId::from("Qwen/Qwen3-32B"),
+                ),
+            ]
+            .into(),
+        )
+        .with_serving_pools(
+            [
+                (
+                    ModelId::from("low-effort"),
+                    ModelId::from("cluster-a\0Qwen/Qwen3-32B"),
+                ),
+                (
+                    ModelId::from("high-effort"),
+                    ModelId::from("cluster-b\0Qwen/Qwen3-32B"),
+                ),
+            ]
+            .into(),
+        );
+        let target_signals: InfraSignals = [
             (
                 ModelId::from("low-effort"),
                 ModelInfraSignals {
@@ -317,65 +289,21 @@ mod tests {
             ),
         ]
         .into();
+        let mut shared_outcome =
+            RoutingOutcome::route_to("low-effort".into(), vec![], request.clone());
         assert!(
             !policy
-                .apply(
-                    &mut shared_outcome,
-                    &shared_pool_models,
-                    &split_alias_signals
-                )
+                .apply(&mut shared_outcome, &shared_pool_models, &target_signals)
                 .unwrap()
         );
         assert_eq!(shared_outcome.selected_model_id().unwrap(), "low-effort");
 
-        // Provider-keyed local_inflight entries without load do not shadow target-keyed loads.
-        let mixed_signals: InfraSignals = [
-            (
-                ModelId::from("Qwen/Qwen3-0.6B"),
-                ModelInfraSignals {
-                    load: None,
-                    local_inflight: 1,
-                },
-            ),
-            (
-                ModelId::from("qwen-small"),
-                ModelInfraSignals {
-                    load: Some(PoolLoad {
-                        sampled_at: Instant::now(),
-                        running: 1,
-                        min_waiting: 6,
-                        max_waiting: 6,
-                    }),
-                    local_inflight: 0,
-                },
-            ),
-            (
-                ModelId::from("Qwen/Qwen3-1.7B"),
-                ModelInfraSignals {
-                    load: None,
-                    local_inflight: 8,
-                },
-            ),
-            (
-                ModelId::from("qwen-large"),
-                ModelInfraSignals {
-                    load: Some(PoolLoad {
-                        sampled_at: Instant::now(),
-                        running: 0,
-                        min_waiting: 0,
-                        max_waiting: 0,
-                    }),
-                    local_inflight: 0,
-                },
-            ),
-        ]
-        .into();
-        let mut capped_outcome = RoutingOutcome::route_to("qwen-small".into(), vec![], request);
+        let mut split_outcome = RoutingOutcome::route_to("low-effort".into(), vec![], request);
         assert!(
-            !policy
-                .apply(&mut capped_outcome, &aliased_models, &mixed_signals)
+            policy
+                .apply(&mut split_outcome, &split_backend_models, &target_signals)
                 .unwrap()
         );
-        assert_eq!(capped_outcome.selected_model_id().unwrap(), "qwen-small");
+        assert_eq!(split_outcome.selected_model_id().unwrap(), "high-effort");
     }
 }

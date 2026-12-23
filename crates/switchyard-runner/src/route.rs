@@ -127,12 +127,24 @@ impl Route {
         targets: Vec<DecisionTarget>,
         models: RuntimeModels,
     ) -> Self {
-        let models = models.with_provider_models(
-            targets
-                .iter()
-                .map(|target| (ModelId::from(target.target.as_str()), target.model.clone()))
-                .collect(),
-        );
+        let models = models
+            .with_provider_models(
+                targets
+                    .iter()
+                    .map(|target| (ModelId::from(target.target.as_str()), target.model.clone()))
+                    .collect(),
+            )
+            .with_serving_pools(
+                targets
+                    .iter()
+                    .map(|target| {
+                        (
+                            ModelId::from(target.target.as_str()),
+                            ModelId::from(format!("{}\0{}", target.base_url, target.model)),
+                        )
+                    })
+                    .collect(),
+            );
         Self::from_lane(
             ExecutionLane::new(
                 algorithm,
@@ -350,6 +362,10 @@ impl Route {
     pub(crate) fn with_infra(mut self, infra: Option<libsy::InfraPolicy>) -> Self {
         self.infra = infra;
         self
+    }
+
+    pub(crate) fn decision_targets(&self) -> impl Iterator<Item = (&ModelId, &DecisionTarget)> {
+        self.targets.iter()
     }
 
     /// Apply the optional queue policy to a completed task decision.
