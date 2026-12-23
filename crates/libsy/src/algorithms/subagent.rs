@@ -12,7 +12,7 @@ use super::fall_through::FallThrough;
 use super::util::affinity::{AffinityRouter, ClassifyTrigger};
 use super::util::subagent::SubagentGate;
 use crate::algorithms::llm_class::DefaultCategoryClassifier;
-use crate::core::algorithm::{Algorithm, Driver};
+use crate::core::algorithm::{Algorithm, AnswerSummary, Driver};
 use crate::core::classifier::Classifier;
 use crate::{LibsyError, Result, RoutingOutcome};
 
@@ -129,6 +129,14 @@ impl Algorithm for SubagentRouter {
         self.parent.supports_host_state() && self.subagent.supports_host_state()
     }
 
+    fn tracks_answers(&self) -> bool {
+        self.parent.tracks_answers()
+    }
+
+    async fn observe_answer(&self, session_key: &SessionKey, answer: AnswerSummary) {
+        self.parent.observe_answer(session_key, answer).await;
+    }
+
     /// Forwards feedback for the parent calls admitted by `tracks_calls`.
     async fn observe_call(
         &self,
@@ -199,7 +207,42 @@ impl Algorithm for SubagentRouter {
             }
         } else {
             self.warn_if_subagent_identity_unsupported(&request);
-            self.parent.clone().route(driver, request).await
+            if driver.is_host_managed() {
+                let full_state = driver.take_state();
+                let mut child_entries = std::collections::BTreeMap::new();
+                let mut parent_extra = std::collections::BTreeMap::new();
+                for (key, value) in full_state.extra {
+                    if key.starts_with("subagent.") {
+                        child_entries.insert(key, value);
+                    } else if let Some(unescaped) = key.strip_prefix("parent.") {
+                        parent_extra.insert(unescaped.to_string(), value);
+                    } else {
+                        parent_extra.insert(key, value);
+                    }
+                }
+                driver.set_state(crate::State {
+                    extra: parent_extra,
+                    ..crate::State::default()
+                });
+                let outcome = self.parent.clone().route(driver.clone(), request).await?;
+                let parent_after = driver.take_state();
+                let mut merged = child_entries;
+                for (key, value) in parent_after.extra {
+                    let stored_key = if key.starts_with("subagent.") || key.starts_with("parent.") {
+                        format!("parent.{key}")
+                    } else {
+                        key
+                    };
+                    merged.insert(stored_key, value);
+                }
+                driver.set_state(crate::State {
+                    extra: merged,
+                    ..crate::State::default()
+                });
+                Ok(outcome)
+            } else {
+                self.parent.clone().route(driver, request).await
+            }
         }
     }
 }
