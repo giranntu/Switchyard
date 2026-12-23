@@ -1696,3 +1696,89 @@ async fn cancelled_consult_releases_instance_budget_and_stall_latch() -> Result<
     assert_eq!(advisor_calls.load(Ordering::SeqCst), 2);
     Ok(())
 }
+
+#[tokio::test]
+async fn cancelled_final_request_preserves_spent_session_budget_for_retry() -> Result<()> {
+    let algorithm = gate(AdvisorGateConfig {
+        max_reviews: 1,
+        ..AdvisorGateConfig::default()
+    });
+    let final_entered = Arc::new(tokio::sync::Semaphore::new(0));
+    let advisor_calls = Arc::new(AtomicUsize::new(0));
+
+    let session_turn = |prompt: &str, session_final: bool| Request {
+        llm_request: LlmRequest {
+            model: Some("gated".to_string()),
+            messages: vec![Message::text(Role::User, prompt)],
+            ..LlmRequest::default()
+        },
+        raw_request: None,
+        metadata: Some(switchyard_protocol::Metadata {
+            session_id: Some("sess-cancel-final".to_string()),
+            session_final: Some(session_final),
+            ..switchyard_protocol::Metadata::default()
+        }),
+    };
+
+    let serve = || {
+        let final_entered = Arc::clone(&final_entered);
+        let advisor_calls = Arc::clone(&advisor_calls);
+        move |model: ModelId, req: Request| {
+            let final_entered = Arc::clone(&final_entered);
+            let advisor_calls = Arc::clone(&advisor_calls);
+            async move {
+                if model.as_str() == ADVISOR {
+                    advisor_calls.fetch_add(1, Ordering::SeqCst);
+                    return Ok(reply("APPROVE"));
+                }
+                let text = req.llm_request.messages[0]
+                    .text_content("\n")
+                    .unwrap_or_default();
+                if text == "hang-final" {
+                    final_entered.add_permits(1);
+                    std::future::pending::<()>().await;
+                }
+                Ok(reply("done"))
+            }
+        }
+    };
+
+    // Start the closing turn while budget is still available so it enters `call_model`.
+    let aborted = tokio::spawn(test_drive(
+        Arc::clone(&algorithm),
+        session_turn("hang-final", true),
+        serve(),
+    ));
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), final_entered.acquire())
+        .await
+        .expect("final executor entered")
+        .expect("semaphore open");
+
+    // Concurrent ordinary turn in the closing task spends the single review slot.
+    test_drive(
+        Arc::clone(&algorithm),
+        session_turn("ordinary-turn", false),
+        serve(),
+    )
+    .await?;
+    assert_eq!(advisor_calls.load(Ordering::SeqCst), 1);
+
+    // Cancelling the in-flight final turn must NOT wipe the closing task's spent budget.
+    aborted.abort();
+    let _ = aborted.await;
+    tokio::task::yield_now().await;
+
+    // Retrying the interrupted final turn encounters the spent budget (0 extra consults)
+    // and retires the ledger upon completion so the next task receives a fresh review.
+    test_drive(
+        Arc::clone(&algorithm),
+        session_turn("retry-final", true),
+        serve(),
+    )
+    .await?;
+    assert_eq!(advisor_calls.load(Ordering::SeqCst), 1);
+
+    test_drive(algorithm, session_turn("next-task", false), serve()).await?;
+    assert_eq!(advisor_calls.load(Ordering::SeqCst), 2);
+    Ok(())
+}

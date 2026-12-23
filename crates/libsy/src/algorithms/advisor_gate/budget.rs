@@ -36,20 +36,9 @@ pub(super) struct ReservationId(u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct StallLatch(u64);
 
-/// Token identifying one [`ScopeState`] instance so delayed finalization cannot evict a successor.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct ScopeGeneration(u64);
-
-/// Non-inserting fence captured when a `session_final` turn enters `route`.
-pub(super) struct FinalFence {
-    entry_epoch: u64,
-    started_unbound: bool,
-    bound_generation: Mutex<Option<ScopeGeneration>>,
-}
-
 /// Per-scope review ledger.
 struct ScopeState {
-    generation: ScopeGeneration,
+    born_id: u64,
     completed_reviews: u32,
     active_reservations: HashSet<ReservationId>,
     failed_consults: u32,
@@ -57,9 +46,9 @@ struct ScopeState {
 }
 
 impl ScopeState {
-    fn new(generation: ScopeGeneration) -> Self {
+    fn new(born_id: u64) -> Self {
         Self {
-            generation,
+            born_id,
             completed_reviews: 0,
             active_reservations: HashSet::new(),
             failed_consults: 0,
@@ -78,7 +67,7 @@ impl ScopeState {
 struct GateState {
     scopes: HashMap<ScopeKey, ScopeState>,
     retired_epochs: HashMap<ScopeKey, u64>,
-    active_unbound_fences: HashMap<ScopeKey, usize>,
+    evicted_retired_floor: u64,
     stall_fired: HashMap<u64, StallLatch>,
     next_id: u64,
 }
@@ -99,8 +88,22 @@ impl ReviewBudget {
     }
 
     fn alloc_id(state: &mut GateState) -> u64 {
-        state.next_id = state.next_id.wrapping_add(1);
+        state.next_id = state.next_id.saturating_add(1);
         state.next_id
+    }
+
+    fn has_retired_since(state: &GateState, scope: &ScopeKey, observed_epoch: u64) -> bool {
+        if let Some(&watermark) = state.retired_epochs.get(scope) {
+            return watermark > observed_epoch;
+        }
+        if state
+            .scopes
+            .get(scope)
+            .is_some_and(|entry| entry.born_id <= observed_epoch)
+        {
+            return false;
+        }
+        state.evicted_retired_floor > observed_epoch
     }
 
     /// Whether the scope's budget or failure cap is spent; logs once per scope.
@@ -122,59 +125,33 @@ impl ReviewBudget {
         exhausted
     }
 
-    /// Captures the scope's current generation without inserting a ledger or evicting peers.
-    pub(super) fn begin_final_fence(&self, scope: &ScopeKey) -> Option<FinalFence> {
+    /// Snapshots the monotonic sequence before a `session_final` turn begins without
+    /// inserting a ledger or retaining caller-selected IDs.
+    pub(super) fn begin_final_turn(&self, scope: &ScopeKey) -> Option<u64> {
         if *scope == ScopeKey::Instance {
             return None;
         }
-        let mut state = self.state.lock();
-        let entry_epoch = Self::alloc_id(&mut state);
-        let entry_gen = state.scopes.get(scope).map(|entry| entry.generation);
-        let started_unbound = entry_gen.is_none();
-        if started_unbound {
-            *state
-                .active_unbound_fences
-                .entry(scope.clone())
-                .or_insert(0) += 1;
-        }
-        Some(FinalFence {
-            entry_epoch,
-            started_unbound,
-            bound_generation: Mutex::new(entry_gen),
-        })
+        Some(self.state.lock().next_id)
     }
 
     /// Reserves a review until the consult completes, fails, or is cancelled.
     ///
-    /// When `final_fence` is present and the scope's captured generation has already been
-    /// retired, returns `None` without creating an unowned ledger.
+    /// When `final_epoch` is present and another finalization already retired `scope`
+    /// after `final_epoch`, returns `None` without creating an unowned ledger.
     pub(super) fn try_reserve_for_turn(
         &self,
         scope: &ScopeKey,
-        final_fence: Option<&FinalFence>,
+        final_epoch: Option<u64>,
     ) -> Option<ReservationId> {
         let mut state = self.state.lock();
-        if let Some(fence) = final_fence {
-            let mut bound = fence.bound_generation.lock();
-            match *bound {
-                Some(expected) => {
-                    if state.scopes.get(scope).map(|entry| entry.generation) != Some(expected) {
-                        return None;
-                    }
-                }
-                None => {
-                    if state.retired_epochs.get(scope).copied().unwrap_or(0) > fence.entry_epoch {
-                        return None;
-                    }
-                    Self::ensure_scope_capacity(&mut state, scope);
-                    let generation = Self::get_or_insert_scope(&mut state, scope).generation;
-                    *bound = Some(generation);
-                }
-            }
-        } else {
-            Self::ensure_scope_capacity(&mut state, scope);
-            let _ = Self::get_or_insert_scope(&mut state, scope);
+        if let Some(observed) = final_epoch
+            && Self::has_retired_since(&state, scope, observed)
+        {
+            return None;
         }
+
+        Self::ensure_scope_capacity(&mut state, scope);
+        let _ = Self::get_or_insert_scope(&mut state, scope);
 
         let max_reviews = self.max_reviews;
         let entry = state.scopes.get(scope)?;
@@ -210,7 +187,6 @@ impl ReviewBudget {
             })
             .map(|(key, _)| key.clone());
         if let Some(key) = evict {
-            Self::record_retired_epoch(state, &key);
             state.scopes.remove(&key);
         }
     }
@@ -220,32 +196,25 @@ impl ReviewBudget {
             scopes, next_id, ..
         } = state;
         scopes.entry(scope.clone()).or_insert_with(|| {
-            *next_id = next_id.wrapping_add(1);
-            ScopeState::new(ScopeGeneration(*next_id))
+            *next_id = next_id.saturating_add(1);
+            ScopeState::new(*next_id)
         })
     }
 
-    fn prune_retired_epochs(state: &mut GateState, keep: Option<&ScopeKey>) {
-        while state.retired_epochs.len() > MAX_TRACKED_SCOPES {
-            let Some(oldest) = state
+    fn record_retired_epoch(state: &mut GateState, scope: &ScopeKey) {
+        if state.retired_epochs.len() >= MAX_TRACKED_SCOPES
+            && !state.retired_epochs.contains_key(scope)
+            && let Some((oldest_key, oldest_epoch)) = state
                 .retired_epochs
                 .iter()
-                .filter(|(key, _)| {
-                    Some(*key) != keep && !state.active_unbound_fences.contains_key(*key)
-                })
                 .min_by_key(|(_, epoch)| *epoch)
-                .map(|(key, _)| key.clone())
-            else {
-                break;
-            };
-            state.retired_epochs.remove(&oldest);
+                .map(|(key, epoch)| (key.clone(), *epoch))
+        {
+            state.retired_epochs.remove(&oldest_key);
+            state.evicted_retired_floor = state.evicted_retired_floor.max(oldest_epoch);
         }
-    }
-
-    fn record_retired_epoch(state: &mut GateState, scope: &ScopeKey) {
         let epoch = Self::alloc_id(state);
         state.retired_epochs.insert(scope.clone(), epoch);
-        Self::prune_retired_epochs(state, Some(scope));
     }
 
     /// Commits an active reservation after an actionable verdict (`APPROVE` or `REDO`).
@@ -276,36 +245,18 @@ impl ReviewBudget {
         }
     }
 
-    /// Retires the scope ledger bound to `fence`, leaving any replacement session intact.
-    pub(super) fn finish_final_fence(&self, scope: &ScopeKey, fence: &FinalFence) {
+    /// Retires the closing task's ledger when a `session_final` turn returns, unless an
+    /// overlapping finalization already retired `scope` after `observed_epoch`.
+    pub(super) fn finish_final_turn(&self, scope: &ScopeKey, observed_epoch: u64) {
         if *scope == ScopeKey::Instance {
             return;
         }
         let mut state = self.state.lock();
-        if fence.started_unbound
-            && let Some(active) = state.active_unbound_fences.get_mut(scope)
-        {
-            *active = active.saturating_sub(1);
-            if *active == 0 {
-                state.active_unbound_fences.remove(scope);
-            }
+        if Self::has_retired_since(&state, scope, observed_epoch) {
+            return;
         }
-        let bound = *fence.bound_generation.lock();
-        match bound {
-            Some(expected) => {
-                if state.scopes.get(scope).map(|entry| entry.generation) == Some(expected) {
-                    state.scopes.remove(scope);
-                    Self::record_retired_epoch(&mut state, scope);
-                }
-            }
-            None => {
-                if state.retired_epochs.get(scope).copied().unwrap_or(0) <= fence.entry_epoch {
-                    state.scopes.remove(scope);
-                    Self::record_retired_epoch(&mut state, scope);
-                }
-            }
-        }
-        Self::prune_retired_epochs(&mut state, None);
+        state.scopes.remove(scope);
+        Self::record_retired_epoch(&mut state, scope);
     }
 
     #[cfg(test)]
@@ -442,7 +393,7 @@ mod tests {
     }
 
     #[test]
-    fn non_consulting_final_fence_does_not_evict_peers_at_capacity() {
+    fn non_consulting_final_turn_does_not_evict_peers_at_capacity() {
         let budget = ReviewBudget::new(1);
         for idx in 0..MAX_TRACKED_SCOPES {
             let peer = ScopeKey::Session(format!("peer-{idx}"));
@@ -450,11 +401,9 @@ mod tests {
             budget.complete_review(&peer, ticket);
         }
 
-        // An untracked session_final turn that never calls try_reserve_for_turn
-        // must not create a scope ledger or evict any existing peer's budget.
         let untracked = ScopeKey::Session("untracked-final".to_string());
-        let fence = budget.begin_final_fence(&untracked).expect("fence");
-        budget.finish_final_fence(&untracked, &fence);
+        let observed = budget.begin_final_turn(&untracked).expect("epoch");
+        budget.finish_final_turn(&untracked, observed);
 
         for idx in 0..MAX_TRACKED_SCOPES {
             let peer = ScopeKey::Session(format!("peer-{idx}"));
@@ -466,39 +415,35 @@ mod tests {
     }
 
     #[test]
-    fn stale_final_fence_after_eviction_creates_no_unowned_ledger() {
+    fn stale_final_turn_after_retirement_creates_no_unowned_ledger() {
         let budget = ReviewBudget::new(1);
         let s = scope();
 
-        // Seed generation A, then let overlapping final routes F1 and F2 snapshot A.
         let seed = budget.try_reserve(&s).expect("seed");
         budget.cancel_reservation(&s, seed);
-        let f1 = budget.begin_final_fence(&s).expect("f1");
-        let f2 = budget.begin_final_fence(&s).expect("f2");
+        let f1 = budget.begin_final_turn(&s).expect("f1");
+        let f2 = budget.begin_final_turn(&s).expect("f2");
 
-        // F2 finishes first and retires generation A.
-        budget.finish_final_fence(&s, &f2);
+        budget.finish_final_turn(&s, f2);
 
-        // F1 resumes and tries to reserve: generation A is gone, so F1 must NOT
-        // create ledger B or consume the next session's review budget.
-        assert!(budget.try_reserve_for_turn(&s, Some(&f1)).is_none());
-        budget.finish_final_fence(&s, &f1);
+        assert!(budget.try_reserve_for_turn(&s, Some(f1)).is_none());
+        budget.finish_final_turn(&s, f1);
 
-        // Next session reusing `s` gets its full review budget.
         assert!(!budget.check_exhausted(&s));
         assert!(budget.try_reserve(&s).is_some());
     }
 
     #[test]
-    fn capacity_eviction_and_retirement_churn_preserve_successor_ledger() {
+    fn capacity_rearm_retires_with_closing_task_and_retirement_churn_fences_stale_finals() {
         let budget = ReviewBudget::new(1);
         let s = scope();
 
-        // Scenario 1: unbound F begins while S is absent; S completes a review, is evicted
-        // by 1,023 active peers + 1 new peer, S is recreated and completes a review, then F ends.
-        let f_cap = budget.begin_final_fence(&s).expect("f_cap");
-        let first_t = budget.try_reserve(&s).expect("first S");
-        budget.complete_review(&s, first_t);
+        // Sibling turn re-arms `s` after capacity eviction while the closing final turn is
+        // in flight; completing `f_close` retires the re-armed ledger so the next task gets
+        // its full review budget.
+        let seed = budget.try_reserve(&s).expect("seed");
+        budget.complete_review(&s, seed);
+        let f_close = budget.begin_final_turn(&s).expect("f_close");
 
         let mut held = Vec::new();
         for idx in 0..(MAX_TRACKED_SCOPES - 1) {
@@ -512,32 +457,32 @@ mod tests {
             budget.cancel_reservation(&peer, t);
         }
 
-        // Replacement session on S completes its review; delayed f_cap must NOT delete it.
-        let replacement_t = budget.try_reserve(&s).expect("replacement S");
-        budget.complete_review(&s, replacement_t);
-        budget.finish_final_fence(&s, &f_cap);
+        let sibling_rearmed = budget.try_reserve(&s).expect("sibling rearmed");
+        budget.complete_review(&s, sibling_rearmed);
         assert!(budget.check_exhausted(&s));
 
-        // Scenario 2: F1 and F2 begin while S2 is absent; F2 retires S2, successor spends S2,
-        // 2,000 unrelated final turns churn retired_epochs, then F1 finishes — S2 stays spent.
+        budget.finish_final_turn(&s, f_close);
+        assert!(!budget.check_exhausted(&s));
+
+        // Overlapping F1 and F2 begin; F2 retires S2, successor spends S2, 2,048 unrelated
+        // final turns churn `retired_epochs`, then delayed F1 finishes — S2 stays spent.
         let s2 = ScopeKey::Session("s2".to_string());
-        let f1 = budget.begin_final_fence(&s2).expect("f1");
-        let f2 = budget.begin_final_fence(&s2).expect("f2");
-        budget.finish_final_fence(&s2, &f2);
+        let f1 = budget.begin_final_turn(&s2).expect("f1");
+        let f2 = budget.begin_final_turn(&s2).expect("f2");
+        budget.finish_final_turn(&s2, f2);
         let s2_succ = budget.try_reserve(&s2).expect("s2 successor");
         budget.complete_review(&s2, s2_succ);
         for idx in 0..(MAX_TRACKED_SCOPES * 2) {
             let churn = ScopeKey::Session(format!("churn-{idx}"));
-            let cf = budget.begin_final_fence(&churn).expect("cf");
-            budget.finish_final_fence(&churn, &cf);
+            let cf = budget.begin_final_turn(&churn).expect("cf");
+            budget.finish_final_turn(&churn, cf);
         }
-        budget.finish_final_fence(&s2, &f1);
+        assert!(budget.try_reserve_for_turn(&s2, Some(f1)).is_none());
+        budget.finish_final_turn(&s2, f1);
         assert!(budget.check_exhausted(&s2));
         assert!(budget.state.lock().retired_epochs.len() <= MAX_TRACKED_SCOPES);
     }
 
-    /// Finite-state model check enumerating all valid interleavings of a non-final turn `T`,
-    /// two overlapping final turns `F1` and `F2`, and a successor session on the same scope.
     #[test]
     fn exhaustive_final_interleavings_never_leak_ledgers_or_starve_successor() {
         #[derive(Clone, Copy)]
@@ -548,9 +493,6 @@ mod tests {
             Cancel,
         }
 
-        // Step IDs:
-        // 0: T enters & acts, 1: F1 begin_fence, 2: F1 reserve/act, 3: F1 finish_fence,
-        // 4: F2 begin_fence, 5: F2 reserve/act, 6: F2 finish_fence.
         fn valid_schedules() -> Vec<Vec<u8>> {
             let mut out = Vec::new();
             fn dfs(cur: &mut Vec<u8>, mask: u8, out: &mut Vec<Vec<u8>>) {
@@ -595,14 +537,14 @@ mod tests {
                     for sched in &schedules {
                         let budget = ReviewBudget::new(1);
                         let s = scope();
-                        let mut f1_fence: Option<FinalFence> = None;
-                        let mut f2_fence: Option<FinalFence> = None;
+                        let mut f1_epoch: Option<u64> = None;
+                        let mut f2_epoch: Option<u64> = None;
 
-                        let act = |out: Outcome, fence: Option<&FinalFence>| {
+                        let act = |out: Outcome, epoch: Option<u64>| {
                             if matches!(out, Outcome::SkipReserve) {
                                 return;
                             }
-                            if let Some(ticket) = budget.try_reserve_for_turn(&s, fence) {
+                            if let Some(ticket) = budget.try_reserve_for_turn(&s, epoch) {
                                 match out {
                                     Outcome::SkipReserve => {}
                                     Outcome::Complete => budget.complete_review(&s, ticket),
@@ -615,18 +557,18 @@ mod tests {
                         for &step in sched {
                             match step {
                                 0 => act(t_out, None),
-                                1 => f1_fence = budget.begin_final_fence(&s),
-                                2 => act(f1_out, f1_fence.as_ref()),
+                                1 => f1_epoch = budget.begin_final_turn(&s),
+                                2 => act(f1_out, f1_epoch),
                                 3 => {
-                                    if let Some(ref f) = f1_fence {
-                                        budget.finish_final_fence(&s, f);
+                                    if let Some(ep) = f1_epoch {
+                                        budget.finish_final_turn(&s, ep);
                                     }
                                 }
-                                4 => f2_fence = budget.begin_final_fence(&s),
-                                5 => act(f2_out, f2_fence.as_ref()),
+                                4 => f2_epoch = budget.begin_final_turn(&s),
+                                5 => act(f2_out, f2_epoch),
                                 6 => {
-                                    if let Some(ref f) = f2_fence {
-                                        budget.finish_final_fence(&s, f);
+                                    if let Some(ep) = f2_epoch {
+                                        budget.finish_final_turn(&s, ep);
                                     }
                                 }
                                 _ => unreachable!(),
@@ -638,9 +580,6 @@ mod tests {
                             (pos(0), pos(1), pos(3), pos(4), pos(6));
 
                         if pos_t < pos_f1_end.min(pos_f2_end) {
-                            // `T` belonged to the closing session, and both F1 and F2 have now
-                            // finished: zero unowned ledger may remain, so a successor session
-                            // MUST receive its full review budget.
                             assert!(
                                 !budget.check_exhausted(&s),
                                 "successor starved on schedule {sched:?}"
@@ -657,10 +596,6 @@ mod tests {
                                     && pos_f1_beg < pos_f2_end
                                     && pos_t < pos_f1_end))
                         {
-                            // First final turn retired session 1 while the second final turn was
-                            // already in flight; `T` then started session 2 and completed its review
-                            // BEFORE the delayed second final turn finished. Session 2's completed
-                            // review MUST NOT be wiped by the delayed final turn!
                             assert!(
                                 budget.check_exhausted(&s),
                                 "delayed final wiped successor ledger on schedule {sched:?}"
