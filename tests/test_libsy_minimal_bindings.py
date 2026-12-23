@@ -25,6 +25,7 @@ from switchyard.libsy import (
     Step,
     TaskClassifierConfig,
     algorithms,
+    session_close_id,
     session_key,
 )
 
@@ -816,6 +817,16 @@ async def test_correlation_headers_reject_conflicting_case_variants() -> None:
         {"session_id": "same-session", "agent_id": None},
         True,
     )
+    assert session_close_id(matching) == "same-session"
+
+    unidentifiable_child_final = {
+        "x-switchyard-session-id": "family-close-1",
+        "x-switchyard-is-subagent": "true",
+        "x-switchyard-session-final": "true",
+    }
+    assert session_key(unidentifiable_child_final) is None
+    assert session_close_id(unidentifiable_child_final) == "family-close-1"
+    assert session_close_id({"x-switchyard-session-id": "active-only"}) is None
 
     for conflicting in (
         {
@@ -830,6 +841,8 @@ async def test_correlation_headers_reject_conflicting_case_variants() -> None:
     ):
         with pytest.raises(ValueError, match="conflicting values for correlation header"):
             session_key(conflicting)
+        with pytest.raises(ValueError, match="conflicting values for correlation header"):
+            session_close_id(conflicting)
         with pytest.raises(ValueError, match="conflicting values for correlation header"):
             router.run_stream(request_body(), models, headers=conflicting, state={})
 

@@ -22,6 +22,7 @@ from switchyard_rust.libsy import (
     SessionKey,
     Step,
     TaskClassifierConfig,
+    session_close_id,
     session_key,
 )
 
@@ -47,5 +48,6 @@ __all__ = [
     "Step",
     "TaskClassifierConfig",
     "algorithms",
+    "session_close_id",
     "session_key",
 ]

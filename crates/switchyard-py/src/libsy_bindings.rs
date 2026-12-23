@@ -1282,6 +1282,19 @@ fn session_key_from_headers(
         .transpose()
 }
 
+/// Normalize `headers` and return the `session_id` to close on a final turn, even for an
+/// unidentifiable sub-agent where `session_key` returns `None`.
+#[pyfunction(name = "session_close_id")]
+#[pyo3(signature = (headers=None))]
+fn session_close_id_from_headers(headers: Option<&Bound<'_, PyAny>>) -> PyResult<Option<String>> {
+    let Some(headers) = headers else {
+        return Ok(None);
+    };
+    let headers: HashMap<String, String> = from_python(headers)?;
+    let headers = header_map_from_python(&headers)?;
+    Ok(SessionKey::close_id_from_headers(&headers))
+}
+
 /// Construct the no-op reference algorithm.
 #[pyfunction(name = "noop")]
 fn noop_algorithm() -> PyAlgorithm {
@@ -1437,6 +1450,10 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     )?)?;
     libsy_module.add_function(wrap_pyfunction!(stage_router_algorithm, &libsy_module)?)?;
     libsy_module.add_function(wrap_pyfunction!(session_key_from_headers, &libsy_module)?)?;
+    libsy_module.add_function(wrap_pyfunction!(
+        session_close_id_from_headers,
+        &libsy_module
+    )?)?;
     libsy_module.add(
         "ContextWindowExceededError",
         module.getattr("ContextWindowExceededError")?,

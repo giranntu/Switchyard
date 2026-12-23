@@ -41,6 +41,7 @@ _EXPORTS = frozenset(
         "llm_task_classifier",
         "noop",
         "random",
+        "session_close_id",
         "session_key",
         "stage_router",
     }
@@ -378,6 +379,12 @@ if TYPE_CHECKING:
         headers: Mapping[str, str] | None = None,
     ) -> tuple[SessionKey, bool] | None:
         """Return the session identity and final-turn flag, or ``None`` when unkeyed."""
+        ...
+
+    def session_close_id(
+        headers: Mapping[str, str] | None = None,
+    ) -> str | None:
+        """Return the session ID to close on a final turn, even for an unidentifiable child."""
         ...
 
     def noop() -> Algorithm: ...
