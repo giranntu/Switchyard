@@ -19,8 +19,8 @@ use switchyard_libsy::{
     DEFAULT_UNMATCHED_STEPS, DecisionJudgeConfig, DeescalationConfig, EscalationJudgeConfig,
     HandoffNoteConfig, LibsyError as RustLibsyError, LlmCapabilityConfig, LlmClassifierConfig,
     LlmFallback, LlmTaskClassifier, Noop, PickerMode, Random, RoutingOutcome, RuntimeModels,
-    StageRouter, StageRouterConfig, State, Step as RustStep, StepStream, TaskClassifierConfig,
-    ToolSemantics,
+    SessionKey, StageRouter, StageRouterConfig, State, Step as RustStep, StepStream,
+    TaskClassifierConfig, ToolSemantics,
 };
 use switchyard_protocol::{
     Category, DecisionResponse, LlmClientError, LlmResponse, LlmResponseStream,
@@ -66,12 +66,26 @@ fn category_models_from_python(
 
 /// Convert Python-owned headers into the request metadata expected by libsy.
 fn header_map_from_python(headers: &HashMap<String, String>) -> PyResult<http::HeaderMap> {
+    let mut entries: Vec<_> = headers.iter().collect();
+    // Session lookup and routing must resolve duplicate names in the same order.
+    entries.sort_unstable();
+
     let mut result = http::HeaderMap::new();
-    for (name, value) in headers {
+    for (name, value) in entries {
         let name = HeaderName::from_bytes(name.as_bytes())
             .map_err(|error| PyValueError::new_err(error.to_string()))?;
         let value = HeaderValue::from_str(value)
             .map_err(|error| PyValueError::new_err(error.to_string()))?;
+        if Metadata::is_correlation_header(name.as_str())
+            && let Some(existing) = result.get(&name)
+        {
+            if existing != value {
+                return Err(PyValueError::new_err(format!(
+                    "conflicting values for correlation header {name}"
+                )));
+            }
+            continue;
+        }
         result
             .try_append(name, value)
             .map_err(|error| PyValueError::new_err(error.to_string()))?;
@@ -833,6 +847,7 @@ pub(crate) struct PyRoutingOutcome {
     response: Option<Py<PyAny>>,
     #[pyo3(get)]
     metadata: Option<Py<PyOutcomeMetadata>>,
+    state: Py<PyAny>,
 }
 
 #[pymethods]
@@ -863,6 +878,12 @@ impl PyRoutingOutcome {
         self.response
             .as_ref()
             .map(|response| response.clone_ref(py))
+    }
+
+    /// Updated session routing state for caller-managed persistence.
+    #[getter]
+    fn state(&self, py: Python<'_>) -> Py<PyAny> {
+        self.state.clone_ref(py)
     }
 }
 
@@ -927,12 +948,26 @@ struct PyRunStream {
     inner: Arc<Mutex<StepStream>>,
 }
 
+fn state_from_python(state: Option<&Bound<'_, PyAny>>) -> PyResult<Option<State>> {
+    state.map(from_python).transpose()
+}
+
 impl PyRunStream {
-    fn new(algorithm: &Arc<dyn Algorithm>, request: Request, models: Arc<RuntimeModels>) -> Self {
+    fn new(
+        algorithm: &Arc<dyn Algorithm>,
+        request: Request,
+        models: Arc<RuntimeModels>,
+        state: Option<State>,
+    ) -> Self {
         // Starting a run spawns Rust work, including when Python's event loop has not started.
         let stream = {
             let _guard = pyo3_async_runtimes::tokio::get_runtime().enter();
-            Arc::clone(algorithm).run_stream(request, models, State::default())
+            match state {
+                Some(state) => {
+                    Arc::clone(algorithm).run_stream_with_host_state(request, models, state)
+                }
+                None => Arc::clone(algorithm).run_stream(request, models, State::default()),
+            }
         };
         Self::from_stream(stream)
     }
@@ -991,15 +1026,21 @@ impl PyAlgorithm {
     /// [`Metadata`] exactly as an HTTP host would (`Metadata::from_headers`),
     /// so metadata-driven algorithms see the same signals in Python as when
     /// served over HTTP.
-    #[pyo3(signature = (request, models, subagent_models=None, headers=None))]
+    ///
+    /// Pass `state=None` for in-memory session storage, or pass `{}` on the
+    /// first turn and the previous `outcome.state` on later turns.
+    #[pyo3(signature = (request, models, subagent_models=None, headers=None, *, state=None))]
     fn run_stream(
         &self,
         request: &Bound<'_, PyAny>,
         models: HashMap<String, Vec<String>>,
         subagent_models: Option<HashMap<String, Vec<String>>>,
-        headers: Option<HashMap<String, String>>,
+        headers: Option<&Bound<'_, PyAny>>,
+        state: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<PyRunStream> {
+        let headers = headers.map(from_python).transpose()?;
         let request = request_from_python(request, headers)?;
+        let state: Option<State> = state.map(from_python).transpose()?;
         let mut runtime_models = RuntimeModels::new(category_models_from_python(models)?);
         if let Some(subagent_models) = subagent_models {
             runtime_models =
@@ -1009,6 +1050,7 @@ impl PyAlgorithm {
             &self.inner,
             request,
             Arc::new(runtime_models),
+            state,
         ))
     }
 
@@ -1119,8 +1161,9 @@ impl PyConfiguredAlgorithm {
     /// Yield host-owned model and decision calls for a normalized request.
     /// Omitted labels mean no assessment; an empty collection supplies no new requirements.
     /// The host authorizes `task_id`, which overrides any task ID in `headers`.
-    /// Libsy's per-run `State` is not carried forward, as in `Algorithm.run_stream`.
-    #[pyo3(signature = (request, *, headers=None, required_labels=None, task_id=None))]
+    /// Pass `state=None` to use the algorithm's in-memory session storage, or a state
+    /// dictionary to manage routing state in the host.
+    #[pyo3(signature = (request, *, headers=None, required_labels=None, task_id=None, state=None))]
     fn run_stream(
         &self,
         py: Python<'_>,
@@ -1128,8 +1171,18 @@ impl PyConfiguredAlgorithm {
         headers: Option<&Bound<'_, PyAny>>,
         required_labels: Option<Vec<String>>,
         task_id: Option<String>,
+        state: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<PyRunStream> {
-        let headers = headers.map(from_python).transpose()?;
+        let mut headers: Option<HashMap<String, String>> = headers.map(from_python).transpose()?;
+        if task_id.is_some()
+            && let Some(ref mut map) = headers
+        {
+            map.retain(|name, _| {
+                !name.eq_ignore_ascii_case("x-task-id")
+                    && !name.eq_ignore_ascii_case("x-switchyard-task-id")
+            });
+        }
+        let state = state_from_python(state)?;
         let mut request = request_from_python(request, headers)?;
         if let Some(task_id) = task_id {
             request.metadata.get_or_insert_default().task_id = Some(task_id);
@@ -1141,7 +1194,12 @@ impl PyConfiguredAlgorithm {
                         "target requirements require AlgorithmFactory.build_configured()",
                     ));
                 }
-                Ok(PyRunStream::new(algorithm, request, Arc::clone(models)))
+                Ok(PyRunStream::new(
+                    algorithm,
+                    request,
+                    Arc::clone(models),
+                    state,
+                ))
             }
             ConfiguredBackend::Governed(algorithm) => {
                 if let Some(labels) = required_labels {
@@ -1149,7 +1207,10 @@ impl PyConfiguredAlgorithm {
                 }
                 let _guard = pyo3_async_runtimes::tokio::get_runtime().enter();
                 let stream = py
-                    .detach(|| algorithm.run_stream(request, State::default()))
+                    .detach(|| match state {
+                        Some(state) => algorithm.run_stream_with_host_state(request, state),
+                        None => algorithm.run_stream(request, State::default()),
+                    })
                     .map_err(py_libsy_error)?;
                 Ok(PyRunStream::from_stream(stream))
             }
@@ -1188,6 +1249,7 @@ pub(crate) fn outcome_to_python(
         candidate_requests,
         response,
         metadata,
+        state,
         ..
     } = outcome;
     Py::new(
@@ -1211,8 +1273,39 @@ pub(crate) fn outcome_to_python(
             response: response
                 .map(|response| response_to_python(py, response.llm_response))
                 .transpose()?,
+            state: to_python(py, &state)?,
         },
     )
+}
+
+/// Normalize `headers` and extract `(session_key, session_final)`, or `None` when unkeyed.
+#[pyfunction(name = "session_key")]
+#[pyo3(signature = (headers=None))]
+fn session_key_from_headers(
+    py: Python<'_>,
+    headers: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Option<(Py<PyAny>, bool)>> {
+    let Some(headers) = headers else {
+        return Ok(None);
+    };
+    let headers: HashMap<String, String> = from_python(headers)?;
+    let headers = header_map_from_python(&headers)?;
+    SessionKey::from_headers(&headers)
+        .map(|(key, session_final)| Ok((to_python(py, &key)?, session_final)))
+        .transpose()
+}
+
+/// Normalize `headers` and return the `session_id` to close on a final turn, even for an
+/// unidentifiable sub-agent where `session_key` returns `None`.
+#[pyfunction(name = "session_close_id")]
+#[pyo3(signature = (headers=None))]
+fn session_close_id_from_headers(headers: Option<&Bound<'_, PyAny>>) -> PyResult<Option<String>> {
+    let Some(headers) = headers else {
+        return Ok(None);
+    };
+    let headers: HashMap<String, String> = from_python(headers)?;
+    let headers = header_map_from_python(&headers)?;
+    Ok(SessionKey::close_id_from_headers(&headers))
 }
 
 /// Construct the no-op reference algorithm.
@@ -1369,6 +1462,11 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
         &libsy_module
     )?)?;
     libsy_module.add_function(wrap_pyfunction!(stage_router_algorithm, &libsy_module)?)?;
+    libsy_module.add_function(wrap_pyfunction!(session_key_from_headers, &libsy_module)?)?;
+    libsy_module.add_function(wrap_pyfunction!(
+        session_close_id_from_headers,
+        &libsy_module
+    )?)?;
     libsy_module.add(
         "ContextWindowExceededError",
         module.getattr("ContextWindowExceededError")?,

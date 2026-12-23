@@ -124,6 +124,10 @@ impl Algorithm for Vgr {
         self.route.tracks_answers()
     }
 
+    fn supports_host_state(&self) -> bool {
+        false
+    }
+
     async fn observe_answer(&self, session_key: &SessionKey, answer: AnswerSummary) {
         self.route.observe_answer(session_key, answer).await;
     }

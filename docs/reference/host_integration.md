@@ -175,7 +175,40 @@ Consume `steps` through the same model and Decision call handlers. Switchyard
 does not create provider clients or read their credentials. The host owns target
 prompts, provider settings and transport, and must keep answer attempts and
 fallbacks within the returned candidates. Existing `build()` handles do not
-accept target requirements. Per-run libsy state is not carried between Python calls.
+accept target requirements.
+
+### Store routing state in your application
+
+!!! note
+    Caller-managed `state`, `session_key`, and `session_close_id` apply to
+    unreleased `main` builds after `0.5.0`.
+
+Pass `state=None` to let the router keep session state. To store it yourself,
+pass `{}` on the first request. On later requests, pass the previous
+`outcome.state`.
+
+Call `session_key(headers)` to get the per-agent storage identity and final-turn
+flag, and `session_close_id(headers)` to detect session-wide final turns
+(including unidentifiable sub-agent turns where `session_key(headers)` returns
+`None`). When `session_key(headers)` returns `None`, route with `state={}` and
+do not save `outcome.state`. Otherwise store each agent separately, including
+the tenant and route ID in the storage key, for example
+`(tenant, route_id, identity["session_id"], identity["agent_id"])`.
+
+Run one request at a time for each key. If a read fails, route with `{}` and
+leave the saved state unchanged.
+
+When `session_close_id(headers)` returns a session ID, durably record the close
+intent (such as advancing a persisted session generation or writing a close
+tombstone) before any interruptible handoff, stop admitting new operations for
+that session instance before draining active load-route-save operations across
+all agent keys, delete the session's records for that tenant and route even if
+routing fails, and resume pending record cleanup after a worker restart. Fence
+both reads and saves with that persisted generation before reusing the session
+ID.
+
+Caller-managed state is unavailable for VGR, Advisor, Prefill, cache-aware
+Stage, and routes with task-scoped target requirements.
 
 ### Concurrent calls and cancellation
 
