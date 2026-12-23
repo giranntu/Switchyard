@@ -16,9 +16,21 @@ jobs:
     name: Commit messages
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           fetch-depth: 0
-      - uses: wagoid/commitlint-github-action@v6
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          configFile: .commitlintrc.json
+          node-version: "22"
+      - name: Lint commit messages
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          npm install --no-save --prefix /tmp/commitlint @commitlint/cli@19 @commitlint/config-conventional@19
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            NODE_PATH=/tmp/commitlint/node_modules /tmp/commitlint/node_modules/.bin/commitlint --from "$BASE_SHA" --to "$HEAD_SHA"
+          else
+            NODE_PATH=/tmp/commitlint/node_modules /tmp/commitlint/node_modules/.bin/commitlint --from HEAD~1 --to HEAD
+          fi
