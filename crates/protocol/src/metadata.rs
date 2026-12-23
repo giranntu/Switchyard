@@ -344,6 +344,9 @@ impl SessionKey {
     /// Returns the `session_id` whose stored family records must be deleted when `request`
     /// marks a final turn, even if [`Self::from_request`] returns `None` for an
     /// unidentifiable sub-agent.
+    ///
+    /// Shared stores that allow session ID reuse must scope deletion to the closed
+    /// session generation so a delayed close cannot remove a successor's records.
     pub fn close_id_from_request(request: &crate::Request) -> Option<String> {
         request
             .metadata
@@ -353,7 +356,7 @@ impl SessionKey {
     }
 
     /// Normalizes `headers` with [`Metadata::from_headers`] and returns the `session_id`
-    /// whose stored family records must be deleted when the headers mark a final turn.
+    /// whose closed generation's records must be deleted when the headers mark a final turn.
     pub fn close_id_from_headers(headers: &http::HeaderMap) -> Option<String> {
         Metadata::from_headers(headers)
             .session_close_id()
