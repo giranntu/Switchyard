@@ -127,12 +127,24 @@ impl Route {
         targets: Vec<DecisionTarget>,
         models: RuntimeModels,
     ) -> Self {
-        let models = models.with_provider_models(
-            targets
-                .iter()
-                .map(|target| (ModelId::from(target.target.as_str()), target.model.clone()))
-                .collect(),
-        );
+        let models = models
+            .with_provider_models(
+                targets
+                    .iter()
+                    .map(|target| (ModelId::from(target.target.as_str()), target.model.clone()))
+                    .collect(),
+            )
+            .with_default_serving_pools(
+                targets
+                    .iter()
+                    .map(|target| {
+                        (
+                            ModelId::from(target.target.as_str()),
+                            ModelId::from(format!("{}\0{}", target.base_url, target.model)),
+                        )
+                    })
+                    .collect(),
+            );
         Self::from_lane(
             ExecutionLane::new(
                 algorithm,
@@ -352,6 +364,10 @@ impl Route {
         self
     }
 
+    pub(crate) fn decision_targets(&self) -> impl Iterator<Item = (&ModelId, &DecisionTarget)> {
+        self.targets.iter()
+    }
+
     /// Apply the optional queue policy to a completed task decision.
     ///
     /// The host must hold its in-flight accounting lock through this call and the
@@ -364,12 +380,24 @@ impl Route {
         match &self.infra {
             Some(policy) => {
                 let lane = self.select_lane(&outcome.request)?;
-                if outcome.selected_model_ids.iter().any(|model| {
-                    !lane
-                        .models
-                        .models_for(&switchyard_protocol::Category::Any)
-                        .contains(model)
-                }) {
+                let is_subagent = outcome
+                    .request
+                    .metadata
+                    .as_ref()
+                    .is_some_and(|metadata| metadata.is_subagent_work());
+                let subagent_pool = lane
+                    .models
+                    .subagent_models_for(&switchyard_protocol::Category::Any);
+                let allowed_models = if is_subagent && !subagent_pool.is_empty() {
+                    subagent_pool
+                } else {
+                    lane.models.models_for(&switchyard_protocol::Category::Any)
+                };
+                if outcome
+                    .selected_model_ids
+                    .iter()
+                    .any(|model| !allowed_models.contains(model))
+                {
                     return Err(LlmClientError::InvalidRequest {
                         message: "target requirements changed after the routing decision".into(),
                     }

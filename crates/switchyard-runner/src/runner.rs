@@ -120,6 +120,26 @@ impl Runner {
             .map(|(_, route)| route)
     }
 
+    /// Returns the configured routing target keys that serve `provider_model`.
+    pub fn targets_for_provider_model(&self, provider_model: &ModelId) -> Vec<ModelId> {
+        let mut matched = BTreeMap::new();
+        for (_, route) in &self.routes {
+            for (target_id, target) in route.decision_targets() {
+                if &target.model == provider_model {
+                    matched.insert(target_id.clone(), ());
+                }
+            }
+        }
+        matched.into_keys().collect()
+    }
+
+    /// Whether any route registers `target` as a routing target key.
+    pub fn has_target(&self, target: &ModelId) -> bool {
+        self.routes
+            .iter()
+            .any(|(_, route)| route.decision_targets().any(|(id, _)| id == target))
+    }
+
     /// Shares the deployment's rate table with its routing algorithms.
     pub fn set_pricing(&mut self, pricing: Arc<Pricing>) {
         for (_, route) in &mut self.routes {
