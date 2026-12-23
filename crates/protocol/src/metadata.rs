@@ -266,6 +266,15 @@ impl Metadata {
         })
     }
 
+    /// Returns the non-empty `session_id` when this metadata marks a session-wide final turn,
+    /// even when [`Self::session_key`] withholds the per-agent key for an unidentifiable child.
+    pub fn session_close_id(&self) -> Option<&str> {
+        (self.session_final == Some(true))
+            .then_some(self.session_id.as_deref())
+            .flatten()
+            .filter(|id| !id.is_empty())
+    }
+
     /// Whether `name` is a correlation or lineage header read by [`Self::from_headers`].
     pub fn is_correlation_header(name: &str) -> bool {
         [
@@ -330,6 +339,25 @@ impl SessionKey {
     /// and final-turn flag.
     pub fn from_headers(headers: &http::HeaderMap) -> Option<(Self, bool)> {
         Self::from_metadata(&Metadata::from_headers(headers))
+    }
+
+    /// Returns the `session_id` whose stored family records must be deleted when `request`
+    /// marks a final turn, even if [`Self::from_request`] returns `None` for an
+    /// unidentifiable sub-agent.
+    pub fn close_id_from_request(request: &crate::Request) -> Option<String> {
+        request
+            .metadata
+            .as_ref()?
+            .session_close_id()
+            .map(str::to_owned)
+    }
+
+    /// Normalizes `headers` with [`Metadata::from_headers`] and returns the `session_id`
+    /// whose stored family records must be deleted when the headers mark a final turn.
+    pub fn close_id_from_headers(headers: &http::HeaderMap) -> Option<String> {
+        Metadata::from_headers(headers)
+            .session_close_id()
+            .map(str::to_owned)
     }
 }
 

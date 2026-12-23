@@ -12,7 +12,7 @@ use super::fall_through::FallThrough;
 use super::util::affinity::{AffinityRouter, ClassifyTrigger};
 use super::util::subagent::SubagentGate;
 use crate::algorithms::llm_class::DefaultCategoryClassifier;
-use crate::core::algorithm::{Algorithm, AnswerSummary, Driver};
+use crate::core::algorithm::{Algorithm, Driver};
 use crate::core::classifier::Classifier;
 use crate::{LibsyError, Result, RoutingOutcome};
 
@@ -126,15 +126,10 @@ impl Algorithm for SubagentRouter {
     }
 
     fn supports_host_state(&self) -> bool {
-        self.parent.supports_host_state() && self.subagent.supports_host_state()
-    }
-
-    fn tracks_answers(&self) -> bool {
-        self.parent.tracks_answers()
-    }
-
-    async fn observe_answer(&self, session_key: &SessionKey, answer: AnswerSummary) {
-        self.parent.observe_answer(session_key, answer).await;
+        self.parent.supports_host_state()
+            && !self.parent.tracks_answers()
+            && self.subagent.supports_host_state()
+            && !self.subagent.tracks_answers()
     }
 
     /// Forwards feedback for the parent calls admitted by `tracks_calls`.
@@ -570,18 +565,25 @@ mod tests {
                            req: Request,
                            models: RuntimeModels,
                            mut store: HashMap<SessionKey, State>| async move {
-            let (key, session_final) = SessionKey::from_request(&req).unwrap();
-            let loaded = store.get(&key).cloned().unwrap_or_default();
+            let close_id = SessionKey::close_id_from_request(&req);
+            let keyed = SessionKey::from_request(&req).map(|(key, _)| key);
+            let loaded = keyed
+                .as_ref()
+                .and_then(|key| store.get(key))
+                .cloned()
+                .unwrap_or_default();
             let outcome =
                 crate::core::testing::test_drive_with_host_state(algo, req, models, loaded, echo())
                     .await?;
             let selected = outcome.selected_model_id()?.clone();
-            if session_final {
-                store.retain(|stored, _| stored.session_id != key.session_id);
-            } else if outcome.state.extra.is_empty() {
-                store.remove(&key);
-            } else {
-                store.insert(key, outcome.state);
+            if let Some(session_id) = close_id {
+                store.retain(|stored, _| stored.session_id != session_id);
+            } else if let Some(key) = keyed {
+                if outcome.state.extra.is_empty() {
+                    store.remove(&key);
+                } else {
+                    store.insert(key, outcome.state);
+                }
             }
             Ok::<_, crate::LibsyError>((selected, store))
         };
@@ -677,15 +679,20 @@ mod tests {
         .await?;
         assert_eq!(unkeyed_outcome.state.extra, before_unkeyed.extra);
 
-        let final_child = request(Some(Metadata {
+        let unkeyed_final_child = request(Some(Metadata {
             session_id: Some("session-1".to_string()),
-            agent_id: Some("child-1".to_string()),
             is_subagent: true,
             is_delegated_work: true,
             session_final: Some(true),
             ..Metadata::default()
         }));
-        let (_, store) = route_keyed(pod_b.clone(), final_child, models.clone(), store).await?;
+        assert!(SessionKey::from_request(&unkeyed_final_child).is_none());
+        assert_eq!(
+            SessionKey::close_id_from_request(&unkeyed_final_child).as_deref(),
+            Some("session-1")
+        );
+        let (_, store) =
+            route_keyed(pod_b.clone(), unkeyed_final_child, models.clone(), store).await?;
         assert!(store.is_empty());
 
         // Direct Rust callers sharing one State across many subagents stay bounded and
