@@ -92,7 +92,12 @@ impl ReviewBudget {
         state.next_id
     }
 
-    fn has_retired_since(state: &GateState, scope: &ScopeKey, observed_epoch: u64) -> bool {
+    fn has_retired_since(
+        state: &GateState,
+        scope: &ScopeKey,
+        observed_epoch: u64,
+        session_final: bool,
+    ) -> bool {
         if let Some(&watermark) = state.retired_epochs.get(scope) {
             return watermark > observed_epoch;
         }
@@ -103,7 +108,7 @@ impl ReviewBudget {
         {
             return false;
         }
-        state.evicted_retired_floor > observed_epoch
+        session_final && state.evicted_retired_floor > observed_epoch
     }
 
     /// Whether the scope's budget or failure cap is spent; logs once per scope.
@@ -125,27 +130,33 @@ impl ReviewBudget {
         exhausted
     }
 
-    /// Snapshots the monotonic sequence before a `session_final` turn begins without
-    /// inserting a ledger or retaining caller-selected IDs.
-    pub(super) fn begin_final_turn(&self, scope: &ScopeKey) -> Option<u64> {
+    /// Snapshots the monotonic sequence before a turn begins without inserting a ledger
+    /// or retaining caller-selected IDs.
+    pub(super) fn begin_turn(&self, scope: &ScopeKey) -> Option<u64> {
         if *scope == ScopeKey::Instance {
             return None;
         }
         Some(self.state.lock().next_id)
     }
 
+    #[cfg(test)]
+    pub(super) fn begin_final_turn(&self, scope: &ScopeKey) -> Option<u64> {
+        self.begin_turn(scope)
+    }
+
     /// Reserves a review until the consult completes, fails, or is cancelled.
     ///
-    /// When `final_epoch` is present and another finalization already retired `scope`
-    /// after `final_epoch`, returns `None` without creating an unowned ledger.
+    /// When `turn_epoch` is present and another finalization already retired `scope`
+    /// after `turn_epoch`, returns `None` without creating an unowned ledger.
     pub(super) fn try_reserve_for_turn(
         &self,
         scope: &ScopeKey,
-        final_epoch: Option<u64>,
+        turn_epoch: Option<u64>,
+        session_final: bool,
     ) -> Option<ReservationId> {
         let mut state = self.state.lock();
-        if let Some(observed) = final_epoch
-            && Self::has_retired_since(&state, scope, observed)
+        if let Some(observed) = turn_epoch
+            && Self::has_retired_since(&state, scope, observed, session_final)
         {
             return None;
         }
@@ -166,7 +177,7 @@ impl ReviewBudget {
 
     #[cfg(test)]
     pub(super) fn try_reserve(&self, scope: &ScopeKey) -> Option<ReservationId> {
-        self.try_reserve_for_turn(scope, None)
+        self.try_reserve_for_turn(scope, None, false)
     }
 
     fn ensure_scope_capacity(state: &mut GateState, scope: &ScopeKey) {
@@ -252,7 +263,7 @@ impl ReviewBudget {
             return;
         }
         let mut state = self.state.lock();
-        if Self::has_retired_since(&state, scope, observed_epoch) {
+        if Self::has_retired_since(&state, scope, observed_epoch, true) {
             return;
         }
         state.scopes.remove(scope);
@@ -421,12 +432,14 @@ mod tests {
 
         let seed = budget.try_reserve(&s).expect("seed");
         budget.cancel_reservation(&s, seed);
+        let t_old = budget.begin_turn(&s);
         let f1 = budget.begin_final_turn(&s).expect("f1");
         let f2 = budget.begin_final_turn(&s).expect("f2");
 
         budget.finish_final_turn(&s, f2);
 
-        assert!(budget.try_reserve_for_turn(&s, Some(f1)).is_none());
+        assert!(budget.try_reserve_for_turn(&s, t_old, false).is_none());
+        assert!(budget.try_reserve_for_turn(&s, Some(f1), true).is_none());
         budget.finish_final_turn(&s, f1);
 
         assert!(!budget.check_exhausted(&s));
@@ -477,7 +490,7 @@ mod tests {
             let cf = budget.begin_final_turn(&churn).expect("cf");
             budget.finish_final_turn(&churn, cf);
         }
-        assert!(budget.try_reserve_for_turn(&s2, Some(f1)).is_none());
+        assert!(budget.try_reserve_for_turn(&s2, Some(f1), true).is_none());
         budget.finish_final_turn(&s2, f1);
         assert!(budget.check_exhausted(&s2));
         assert!(budget.state.lock().retired_epochs.len() <= MAX_TRACKED_SCOPES);
@@ -540,11 +553,11 @@ mod tests {
                         let mut f1_epoch: Option<u64> = None;
                         let mut f2_epoch: Option<u64> = None;
 
-                        let act = |out: Outcome, epoch: Option<u64>| {
+                        let act = |out: Outcome, epoch: Option<u64>, is_final: bool| {
                             if matches!(out, Outcome::SkipReserve) {
                                 return;
                             }
-                            if let Some(ticket) = budget.try_reserve_for_turn(&s, epoch) {
+                            if let Some(ticket) = budget.try_reserve_for_turn(&s, epoch, is_final) {
                                 match out {
                                     Outcome::SkipReserve => {}
                                     Outcome::Complete => budget.complete_review(&s, ticket),
@@ -556,16 +569,16 @@ mod tests {
 
                         for &step in sched {
                             match step {
-                                0 => act(t_out, None),
+                                0 => act(t_out, budget.begin_turn(&s), false),
                                 1 => f1_epoch = budget.begin_final_turn(&s),
-                                2 => act(f1_out, f1_epoch),
+                                2 => act(f1_out, f1_epoch, true),
                                 3 => {
                                     if let Some(ep) = f1_epoch {
                                         budget.finish_final_turn(&s, ep);
                                     }
                                 }
                                 4 => f2_epoch = budget.begin_final_turn(&s),
-                                5 => act(f2_out, f2_epoch),
+                                5 => act(f2_out, f2_epoch, true),
                                 6 => {
                                     if let Some(ep) = f2_epoch {
                                         budget.finish_final_turn(&s, ep);

@@ -198,7 +198,8 @@ impl AdvisorGate {
         driver: &Driver,
         request: Request,
         scope: &ScopeKey,
-        final_epoch: Option<u64>,
+        turn_epoch: Option<u64>,
+        session_final: bool,
     ) -> Result<RoutingOutcome> {
         let executor_models = driver.models_for(&Category::Efficient).to_vec();
         let executor = executor_models
@@ -273,7 +274,10 @@ impl AdvisorGate {
                 turn.into_response(),
             ));
         }
-        let Some(ticket) = self.budget.try_reserve_for_turn(scope, final_epoch) else {
+        let Some(ticket) = self
+            .budget
+            .try_reserve_for_turn(scope, turn_epoch, session_final)
+        else {
             return Ok(RoutingOutcome::answered(
                 served_executor.clone(),
                 request,
@@ -591,17 +595,16 @@ impl Algorithm for AdvisorGate {
 
     async fn route(self: Arc<Self>, driver: Driver, request: Request) -> Result<RoutingOutcome> {
         let scope = budget_scope(&request);
-        let final_epoch = (request
+        let session_final = request
             .metadata
             .as_ref()
             .and_then(|metadata| metadata.session_final)
-            == Some(true))
-        .then(|| self.budget.begin_final_turn(&scope))
-        .flatten();
+            == Some(true);
+        let turn_epoch = self.budget.begin_turn(&scope);
         let result = self
-            .route_inner(&driver, request, &scope, final_epoch)
+            .route_inner(&driver, request, &scope, turn_epoch, session_final)
             .await;
-        if let Some(observed) = final_epoch {
+        if session_final && let Some(observed) = turn_epoch {
             self.budget.finish_final_turn(&scope, observed);
         }
         result
