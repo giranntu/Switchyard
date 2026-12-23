@@ -7,10 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use libsy::{
-    AffinityRouter, Algorithm, Classifier, Driver, Event, LibsyError, Processor, RoutingOutcome,
-    State,
-};
+use libsy::{AffinityRouter, Algorithm, Classifier, Driver, LibsyError, RoutingOutcome, State};
 use switchyard_protocol::{ContentBlock, Message, ModelId, Request, Role};
 use tokio::sync::Mutex;
 
@@ -82,7 +79,24 @@ pub struct PrefillRouterAlgo {
     router: Arc<Mutex<PrefillRouter<AnyPrefillForward>>>,
     targets: Vec<ModelId>,
     default_target: ModelId,
-    affinity: AffinityRouter,
+    pub(crate) affinity: AffinityRouter,
+}
+
+struct ReleaseSessionOnDrop<'a> {
+    affinity: &'a AffinityRouter,
+    active_session: Option<String>,
+    ended_session: Option<String>,
+    observed_epoch: u64,
+}
+
+impl Drop for ReleaseSessionOnDrop<'_> {
+    fn drop(&mut self) {
+        self.affinity.finish_turn(
+            self.active_session.as_deref(),
+            self.ended_session.as_deref(),
+            self.observed_epoch,
+        );
+    }
 }
 
 impl PrefillRouterAlgo {
@@ -147,7 +161,45 @@ impl Algorithm for PrefillRouterAlgo {
     async fn route(
         self: Arc<Self>,
         driver: Driver,
+        request: Request,
+    ) -> libsy::Result<RoutingOutcome> {
+        let active_session = request
+            .metadata
+            .as_ref()
+            .and_then(|metadata| metadata.session_id.as_deref())
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned);
+        let observed_epoch = self.affinity.begin_turn(active_session.as_deref());
+        let ended = request
+            .metadata
+            .as_ref()
+            .filter(|metadata| {
+                metadata.session_final == Some(true)
+                    && (!metadata.is_subagent
+                        || metadata
+                            .agent_id
+                            .as_deref()
+                            .is_some_and(|id| !id.is_empty()))
+            })
+            .and_then(|metadata| metadata.session_id.as_deref())
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned);
+        let _release = ReleaseSessionOnDrop {
+            affinity: &self.affinity,
+            active_session,
+            ended_session: ended,
+            observed_epoch,
+        };
+        self.route_inner(driver, request, observed_epoch).await
+    }
+}
+
+impl PrefillRouterAlgo {
+    async fn route_inner(
+        &self,
+        driver: Driver,
         mut request: Request,
+        observed_epoch: u64,
     ) -> libsy::Result<RoutingOutcome> {
         let mut state = State::default();
         if let Some(target) = self
@@ -198,18 +250,8 @@ impl Algorithm for PrefillRouterAlgo {
                 self.default_target.clone()
             }
         };
-        let mut state = State::default();
         self.affinity
-            .process(
-                &mut state,
-                Event::Decision {
-                    request: &mut request,
-                    selected_model_id: &target,
-                    category: None,
-                    driver: &driver,
-                },
-            )
-            .await?;
+            .record_decision_at_epoch(&request, &target, None, observed_epoch);
         tracing::info!(target = %target, "prefill router selected target");
         Ok(RoutingOutcome::route_to(
             target.clone(),

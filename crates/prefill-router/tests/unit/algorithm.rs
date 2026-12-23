@@ -264,3 +264,437 @@ async fn routes_on_latest_user_text_and_reuses_decision_for_tool_steps() -> libs
     assert_eq!(calls.load(Ordering::Relaxed), 1);
     Ok(())
 }
+
+fn tool_continuation() -> Vec<Message> {
+    vec![
+        Message::text(Role::Assistant, "calling tool"),
+        Message::new(
+            Role::User,
+            vec![ContentBlock::ToolResult(ToolResult {
+                tool_call_id: "call-prefill".to_string(),
+                content: vec![ContentBlock::Text {
+                    text: "rows=17".to_string(),
+                }],
+                is_error: None,
+            })],
+        ),
+    ]
+}
+
+fn build_prefill(forward: impl PrefillForward + 'static) -> libsy::Result<Arc<PrefillRouterAlgo>> {
+    PrefillRouterAlgo::from_forward(target_set(), forward)
+        .map(Arc::new)
+        .map_err(|error| LibsyError::AlgorithmError {
+            message: error.to_string(),
+        })
+}
+
+#[tokio::test]
+async fn session_final_serves_retained_target_then_releases_session_assignment() -> libsy::Result<()>
+{
+    let (forward, calls, _prompts) = forward();
+    let algo = build_prefill(forward)?;
+    let route: Arc<dyn Algorithm> = Arc::clone(&algo) as _;
+
+    let with_session = |messages: Vec<Message>, session_final: bool| Request {
+        llm_request: LlmRequest {
+            model: Some("auto".to_string()),
+            messages,
+            ..LlmRequest::default()
+        },
+        raw_request: None,
+        metadata: Some(switchyard_protocol::Metadata {
+            session_id: Some("prefill-session-1".to_string()),
+            session_final: Some(session_final),
+            ..switchyard_protocol::Metadata::default()
+        }),
+    };
+
+    assert_eq!(
+        selected(
+            Arc::clone(&route),
+            with_session(vec![Message::text(Role::User, "follow-up task")], false),
+        )
+        .await?,
+        "large"
+    );
+    assert_eq!(
+        selected(Arc::clone(&route), with_session(tool_continuation(), true)).await?,
+        "large"
+    );
+    assert_eq!(
+        selected(route, with_session(tool_continuation(), false)).await?,
+        "small"
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn unkeyed_final_preserves_message_affinity_and_unidentified_child_cannot_clear_session()
+-> libsy::Result<()> {
+    let (forward, calls, _prompts) = forward();
+    let route: Arc<dyn Algorithm> = build_prefill(forward)?;
+
+    let mut unkeyed_with_tool = vec![Message::text(Role::User, "follow-up shared")];
+    unkeyed_with_tool.extend(tool_continuation());
+
+    assert_eq!(
+        selected(
+            Arc::clone(&route),
+            Request {
+                llm_request: text_request(Some("auto".to_string()), "follow-up shared"),
+                raw_request: None,
+                metadata: None,
+            },
+        )
+        .await?,
+        "large"
+    );
+    assert_eq!(
+        selected(
+            Arc::clone(&route),
+            Request {
+                llm_request: LlmRequest {
+                    model: Some("auto".to_string()),
+                    messages: unkeyed_with_tool.clone(),
+                    ..LlmRequest::default()
+                },
+                raw_request: None,
+                metadata: Some(switchyard_protocol::Metadata {
+                    session_final: Some(true),
+                    ..switchyard_protocol::Metadata::default()
+                }),
+            },
+        )
+        .await?,
+        "large"
+    );
+    assert_eq!(
+        selected(
+            Arc::clone(&route),
+            Request {
+                llm_request: LlmRequest {
+                    model: Some("auto".to_string()),
+                    messages: unkeyed_with_tool,
+                    ..LlmRequest::default()
+                },
+                raw_request: None,
+                metadata: None,
+            },
+        )
+        .await?,
+        "large"
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+
+    let session_req = |messages: Vec<Message>,
+                       agent_id: Option<&str>,
+                       is_subagent: bool,
+                       session_final: bool| Request {
+        llm_request: LlmRequest {
+            model: Some("auto".to_string()),
+            messages,
+            ..LlmRequest::default()
+        },
+        raw_request: None,
+        metadata: Some(switchyard_protocol::Metadata {
+            session_id: Some("sess-family".to_string()),
+            agent_id: agent_id.map(str::to_string),
+            is_subagent,
+            session_final: Some(session_final),
+            ..switchyard_protocol::Metadata::default()
+        }),
+    };
+
+    assert_eq!(
+        selected(
+            Arc::clone(&route),
+            session_req(
+                vec![Message::text(Role::User, "follow-up root")],
+                None,
+                false,
+                false
+            ),
+        )
+        .await?,
+        "large"
+    );
+    assert_eq!(
+        selected(
+            Arc::clone(&route),
+            session_req(
+                vec![Message::text(Role::User, "follow-up child")],
+                Some("worker-1"),
+                true,
+                false
+            ),
+        )
+        .await?,
+        "large"
+    );
+
+    // An unidentifiable child cannot clear the session family.
+    let _ = selected(
+        Arc::clone(&route),
+        session_req(tool_continuation(), None, true, true),
+    )
+    .await?;
+    assert_eq!(
+        selected(
+            Arc::clone(&route),
+            session_req(tool_continuation(), None, false, false)
+        )
+        .await?,
+        "large"
+    );
+
+    // An identified session-final turn clears the whole session family, matching VGR and FallThrough.
+    assert_eq!(
+        selected(
+            Arc::clone(&route),
+            session_req(tool_continuation(), Some("worker-1"), true, true)
+        )
+        .await?,
+        "large"
+    );
+    assert_eq!(
+        selected(
+            Arc::clone(&route),
+            session_req(tool_continuation(), Some("worker-1"), true, false)
+        )
+        .await?,
+        "small"
+    );
+    assert_eq!(
+        selected(route, session_req(tool_continuation(), None, false, false)).await?,
+        "small"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancelled_queued_session_final_retires_session_despite_slow_turn() -> libsy::Result<()> {
+    use std::task::Poll;
+
+    struct GatedForward {
+        entered_tx: Option<std::sync::mpsc::SyncSender<()>>,
+        release_rx: Option<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl PrefillForward for GatedForward {
+        fn output_count(&self) -> usize {
+            2
+        }
+
+        fn forward(&mut self, prompts: &[String]) -> Result<Vec<Vec<f32>>> {
+            if let Some(tx) = self.entered_tx.take() {
+                let _ = tx.send(());
+            }
+            if let Some(rx) = self.release_rx.take() {
+                let _ = rx.recv();
+            }
+            Ok(prompts
+                .iter()
+                .map(|prompt| {
+                    if prompt.contains("follow-up") {
+                        vec![0.1, 0.9]
+                    } else {
+                        vec![0.8, 0.2]
+                    }
+                })
+                .collect())
+        }
+
+        fn unload(&mut self) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
+    let (release_tx, release_rx) = std::sync::mpsc::sync_channel(1);
+    let algo = build_prefill(GatedForward {
+        entered_tx: Some(entered_tx),
+        release_rx: Some(release_rx),
+    })?;
+    let route: Arc<dyn Algorithm> = Arc::clone(&algo) as _;
+
+    let session_req = |messages: Vec<Message>, session_final: bool| Request {
+        llm_request: LlmRequest {
+            model: Some("auto".to_string()),
+            messages,
+            ..LlmRequest::default()
+        },
+        raw_request: None,
+        metadata: Some(switchyard_protocol::Metadata {
+            session_id: Some("sess-overlap".to_string()),
+            session_final: Some(session_final),
+            ..switchyard_protocol::Metadata::default()
+        }),
+    };
+
+    // Slow non-final turn holds `self.router` inside `forward()`.
+    let slow_turn = tokio::spawn(selected(
+        Arc::clone(&route),
+        session_req(vec![Message::text(Role::User, "follow-up slow")], false),
+    ));
+    tokio::task::spawn_blocking(move || entered_rx.recv().expect("entered forward"))
+        .await
+        .expect("join");
+
+    // Poll `queued_final` and yield once so the spawned `run_stream` task enters `route`,
+    // arms `ReleaseSessionOnDrop`, and parks on `self.router.lock_owned().await`; then drop
+    // the stream and yield once so Tokio aborts the parked task while `slow_turn` is still
+    // blocked inside `forward()`.
+    {
+        let mut queued_final = Box::pin(selected(
+            Arc::clone(&route),
+            session_req(vec![Message::text(Role::User, "follow-up close")], true),
+        ));
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(matches!(
+            std::future::Future::poll(queued_final.as_mut(), &mut cx),
+            Poll::Pending
+        ));
+        tokio::task::yield_now().await;
+    }
+    tokio::task::yield_now().await;
+
+    // Release the slow turn: it completes its own response ("large"), but epoch fencing
+    // blocks its stale decision from restoring affinity for the finalized session.
+    release_tx.send(()).expect("release forward");
+    assert_eq!(slow_turn.await.expect("slow join")?, "large");
+
+    assert_eq!(
+        selected(Arc::clone(&route), session_req(tool_continuation(), false)).await?,
+        "small"
+    );
+
+    // A replacement session reusing `sess-overlap` snapshots the new epoch and retains cleanly.
+    assert_eq!(
+        selected(
+            Arc::clone(&route),
+            session_req(vec![Message::text(Role::User, "follow-up reused")], false),
+        )
+        .await?,
+        "large"
+    );
+    assert_eq!(
+        selected(Arc::clone(&route), session_req(tool_continuation(), false)).await?,
+        "large"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn delayed_overlapping_final_cannot_clear_replacement_session_affinity() -> libsy::Result<()>
+{
+    use std::task::Poll;
+
+    struct BlockerForward {
+        entered_tx: Option<std::sync::mpsc::SyncSender<()>>,
+        release_rx: Option<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl PrefillForward for BlockerForward {
+        fn output_count(&self) -> usize {
+            2
+        }
+
+        fn forward(&mut self, prompts: &[String]) -> Result<Vec<Vec<f32>>> {
+            if let Some(tx) = self.entered_tx.take() {
+                let _ = tx.send(());
+            }
+            if let Some(rx) = self.release_rx.take() {
+                let _ = rx.recv();
+            }
+            Ok(prompts
+                .iter()
+                .map(|prompt| {
+                    if prompt.contains("follow-up") {
+                        vec![0.1, 0.9]
+                    } else {
+                        vec![0.8, 0.2]
+                    }
+                })
+                .collect())
+        }
+
+        fn unload(&mut self) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
+    let (release_tx, release_rx) = std::sync::mpsc::sync_channel(1);
+    let algo = build_prefill(BlockerForward {
+        entered_tx: Some(entered_tx),
+        release_rx: Some(release_rx),
+    })?;
+    let route: Arc<dyn Algorithm> = Arc::clone(&algo) as _;
+
+    let session_req = |messages: Vec<Message>, session_final: bool| Request {
+        llm_request: LlmRequest {
+            model: Some("auto".to_string()),
+            messages,
+            ..LlmRequest::default()
+        },
+        raw_request: None,
+        metadata: Some(switchyard_protocol::Metadata {
+            session_id: Some("sess-two-finals".to_string()),
+            session_final: Some(session_final),
+            ..switchyard_protocol::Metadata::default()
+        }),
+    };
+
+    let blocker = tokio::spawn(selected(
+        Arc::clone(&route),
+        Request {
+            llm_request: text_request(Some("auto".to_string()), "blocker"),
+            raw_request: None,
+            metadata: None,
+        },
+    ));
+    tokio::task::spawn_blocking(move || entered_rx.recv().expect("entered forward"))
+        .await
+        .expect("join");
+
+    let mut delayed_final = Box::pin(selected(
+        Arc::clone(&route),
+        session_req(vec![Message::text(Role::User, "follow-up old-final")], true),
+    ));
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(matches!(
+        std::future::Future::poll(delayed_final.as_mut(), &mut cx),
+        Poll::Pending
+    ));
+    tokio::task::yield_now().await;
+
+    assert_eq!(
+        selected(Arc::clone(&route), session_req(tool_continuation(), true)).await?,
+        "small"
+    );
+
+    let replacement_req = session_req(
+        vec![Message::text(Role::User, "follow-up replacement")],
+        false,
+    );
+    algo.affinity.record_decision_at_epoch(
+        &replacement_req,
+        &ModelId::from("large"),
+        None,
+        algo.affinity.current_epoch(),
+    );
+
+    drop(delayed_final);
+    tokio::task::yield_now().await;
+
+    release_tx.send(()).expect("release forward");
+    assert_eq!(blocker.await.expect("blocker join")?, "small");
+
+    assert_eq!(
+        selected(route, session_req(tool_continuation(), false)).await?,
+        "large"
+    );
+    Ok(())
+}

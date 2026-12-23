@@ -117,6 +117,14 @@ pub(crate) fn starts_user_turn(request: &Request) -> bool {
     initiated_by_user(request).unwrap_or_else(|| has_new_user_turn(&request.llm_request.messages))
 }
 
+#[derive(Default)]
+struct RetirementState {
+    clock: u64,
+    evicted_active_floor: u64,
+    watermarks: HashMap<String, u64>,
+    active_sessions: HashMap<String, usize>,
+}
+
 /// Retains a model per request identity and forces it on later matching requests.
 ///
 /// Register the same instance as both a processor and a classifier; the two roles share
@@ -142,6 +150,8 @@ pub struct AffinityRouter {
     /// Held on the instance so the two roles share one process-local map through a
     /// single registered [`Arc`](std::sync::Arc); bounded by [`MAX_ASSIGNMENTS`].
     assignments: Mutex<HashMap<RoutingIdentity, (ModelId, Option<Category>)>>,
+    /// Monotonic retirement clock and per-session watermarks blocking late pre-final writes.
+    retired_epochs: Mutex<RetirementState>,
     /// Whether the "no identity to key on" warning has already been emitted.
     unkeyed_warning_emitted: AtomicBool,
 }
@@ -182,15 +192,139 @@ impl AffinityRouter {
         self
     }
 
-    /// Drops the assignments retained for `session`, including its sub-agents'.
-    pub(crate) fn release_session(&self, session: &str) {
-        self.assignments
-            .lock()
-            .retain(|identity, _| match identity {
-                RoutingIdentity::Session(id) | RoutingIdentity::Subagent { session: id, .. } => {
-                    id != session
-                }
-            });
+    /// Snapshots the monotonic retirement clock before an asynchronous routing decision begins.
+    pub fn current_epoch(&self) -> u64 {
+        self.retired_epochs.lock().clock
+    }
+
+    /// Registers an in-flight turn for `session` (if bounded capacity permits) and snapshots
+    /// the monotonic retirement clock so unrelated session retirements cannot displace a
+    /// watermark still needed by this turn.
+    pub fn begin_turn(&self, session: Option<&str>) -> u64 {
+        let mut retired = self.retired_epochs.lock();
+        if let Some(id) = session.filter(|id| !id.is_empty())
+            && (retired.active_sessions.len() < MAX_ASSIGNMENTS
+                || retired.active_sessions.contains_key(id))
+        {
+            *retired.active_sessions.entry(id.to_string()).or_insert(0) += 1;
+        }
+        retired.clock
+    }
+
+    /// Completes an in-flight turn started by [`Self::begin_turn`], retiring `ended_session`
+    /// if its epoch has not been superseded before releasing the active pin.
+    pub fn finish_turn(
+        &self,
+        active_session: Option<&str>,
+        ended_session: Option<&str>,
+        observed_epoch: u64,
+    ) {
+        let mut retired = self.retired_epochs.lock();
+        if let Some(ended) = ended_session {
+            self.release_session_locked(&mut retired, ended, Some(observed_epoch));
+        }
+        if let Some(active) = active_session.filter(|id| !id.is_empty())
+            && let Some(count) = retired.active_sessions.get_mut(active)
+        {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                retired.active_sessions.remove(active);
+            }
+        }
+    }
+
+    /// Drops the assignments retained for `session`, including its sub-agents', and advances
+    /// the session's retirement epoch so earlier in-flight turns cannot restore stale state.
+    pub fn release_session(&self, session: &str) {
+        let mut retired = self.retired_epochs.lock();
+        self.release_session_locked(&mut retired, session, None);
+    }
+
+    /// Drops the assignments retained for `session` unless another finalization already
+    /// retired `session` after `observed_epoch`.
+    pub fn release_session_at_epoch(&self, session: &str, observed_epoch: u64) {
+        let mut retired = self.retired_epochs.lock();
+        self.release_session_locked(&mut retired, session, Some(observed_epoch));
+    }
+
+    fn release_session_locked(
+        &self,
+        retired: &mut RetirementState,
+        session: &str,
+        observed_epoch: Option<u64>,
+    ) {
+        if let Some(observed) = observed_epoch {
+            let watermark = retired
+                .watermarks
+                .get(session)
+                .copied()
+                .unwrap_or(retired.evicted_active_floor);
+            if watermark > observed {
+                return;
+            }
+        }
+        let mut assignments = self.assignments.lock();
+        assignments.retain(|identity, _| match identity {
+            RoutingIdentity::Session(id) | RoutingIdentity::Subagent { session: id, .. } => {
+                id != session
+            }
+            RoutingIdentity::MessageHash(_) => true,
+        });
+        if retired.watermarks.len() >= MAX_ASSIGNMENTS && !retired.watermarks.contains_key(session)
+        {
+            let inactive_victim = retired
+                .watermarks
+                .iter()
+                .filter(|(key, _)| !retired.active_sessions.contains_key(*key))
+                .min_by_key(|(_, epoch)| *epoch)
+                .map(|(key, epoch)| (key.clone(), *epoch));
+            if let Some((oldest_key, _)) = inactive_victim {
+                retired.watermarks.remove(&oldest_key);
+            } else if let Some((oldest_key, oldest_epoch)) = retired
+                .watermarks
+                .iter()
+                .min_by_key(|(_, epoch)| *epoch)
+                .map(|(key, epoch)| (key.clone(), *epoch))
+            {
+                retired.watermarks.remove(&oldest_key);
+                retired.evicted_active_floor = retired.evicted_active_floor.max(oldest_epoch);
+            }
+        }
+        retired.clock = retired.clock.saturating_add(1);
+        let epoch = retired.clock;
+        retired.watermarks.insert(session.to_string(), epoch);
+    }
+
+    /// Atomically records a decision unless `release_session` retired the session after `observed_epoch`.
+    pub fn record_decision_at_epoch(
+        &self,
+        request: &Request,
+        selected_model_id: &ModelId,
+        category: Option<Category>,
+        observed_epoch: u64,
+    ) {
+        let Some(key) = self.affinity_key(request) else {
+            return;
+        };
+        let retired = self.retired_epochs.lock();
+        if let RoutingIdentity::Session(id) | RoutingIdentity::Subagent { session: id, .. } = &key {
+            let watermark = retired
+                .watermarks
+                .get(id)
+                .copied()
+                .unwrap_or(retired.evicted_active_floor);
+            if watermark > observed_epoch {
+                return;
+            }
+        }
+        let mut assignments = self.assignments.lock();
+        let writable = self.release_on_user_turn || !assignments.contains_key(&key);
+        if self.should_latch(selected_model_id) && writable {
+            evict_if_full(&mut assignments, &key);
+            assignments.insert(key, (selected_model_id.clone(), category));
+        } else if self.release_on_user_turn && starts_user_turn(request) {
+            assignments.remove(&key);
+        }
     }
 
     /// Whether a decision for `model` should be retained.
@@ -348,7 +482,7 @@ pub(crate) fn retention_key(request: &Request, hash_fallback: bool) -> Option<Ro
     }
     first_user_message_hash(request).map(|hash| {
         tracing::debug!(retention_key = %hash, "retaining by message hash fallback");
-        RoutingIdentity::Session(hash)
+        RoutingIdentity::MessageHash(hash)
     })
 }
 
@@ -787,6 +921,80 @@ mod tests {
         );
         assert!(
             scores(&router, &mut state, &mut other_task)
+                .await?
+                .is_empty()
+        );
+
+        // An explicit session ID matching the hex message hash occupies a separate namespace.
+        let computed = first_user_message_hash(&first).ok_or("expected user message hash")?;
+        router.release_session(&computed);
+        assert_eq!(
+            scores(&router, &mut state, &mut follow_up)
+                .await?
+                .first()
+                .map(|score| score.target.as_str()),
+            Some("weak")
+        );
+
+        // Active in-flight turns keep their session's watermark pinned across unrelated
+        // retirements, while never-retired active sessions still record and finalize cleanly.
+        let stale_epoch = router.begin_turn(Some("sess-evicted"));
+        let never_retired_epoch = router.begin_turn(Some("sess-never-retired"));
+        router.release_session_at_epoch("sess-evicted", stale_epoch);
+        for idx in 0..(MAX_ASSIGNMENTS + 8) {
+            router.release_session(&format!("other-retired-{idx}"));
+        }
+        let mut no_successor_req = request(Metadata {
+            session_id: Some("sess-evicted".to_string()),
+            ..Metadata::default()
+        });
+        router.record_decision_at_epoch(&no_successor_req, &fixed_model("weak"), None, stale_epoch);
+        assert!(
+            scores(&router, &mut state, &mut no_successor_req)
+                .await?
+                .is_empty()
+        );
+
+        let fresh_epoch = router.current_epoch();
+        let mut fresh_req = request(Metadata {
+            session_id: Some("sess-evicted".to_string()),
+            ..Metadata::default()
+        });
+        router.record_decision_at_epoch(&fresh_req, &fixed_model("strong"), None, fresh_epoch);
+        router.record_decision_at_epoch(&fresh_req, &fixed_model("weak"), None, stale_epoch);
+        router.finish_turn(Some("sess-evicted"), Some("sess-evicted"), stale_epoch);
+        assert_eq!(
+            scores(&router, &mut state, &mut fresh_req)
+                .await?
+                .first()
+                .map(|score| score.target.as_str()),
+            Some("strong")
+        );
+
+        let mut active_req = request(Metadata {
+            session_id: Some("sess-never-retired".to_string()),
+            ..Metadata::default()
+        });
+        router.record_decision_at_epoch(
+            &active_req,
+            &fixed_model("strong"),
+            None,
+            never_retired_epoch,
+        );
+        assert_eq!(
+            scores(&router, &mut state, &mut active_req)
+                .await?
+                .first()
+                .map(|score| score.target.as_str()),
+            Some("strong")
+        );
+        router.finish_turn(
+            Some("sess-never-retired"),
+            Some("sess-never-retired"),
+            never_retired_epoch,
+        );
+        assert!(
+            scores(&router, &mut state, &mut active_req)
                 .await?
                 .is_empty()
         );
