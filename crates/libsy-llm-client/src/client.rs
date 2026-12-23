@@ -1608,22 +1608,30 @@ fn is_secret_header(name: &str, value: &str) -> bool {
     {
         return false;
     }
-    let credential_named = [
-        "authorization",
-        "cookie",
-        "key",
-        "token",
-        "secret",
-        "auth",
-        "pin",
-        "cred",
-        "password",
-        "bearer",
-    ]
-    .iter()
-    .any(|part| lower.contains(part));
+    let non_flag_secret = value.len() >= 4 && !matches!(value, "true" | "false" | "null");
+    if !non_flag_secret {
+        return false;
+    }
+    let credential_named = lower.split(['-', '_']).any(|segment| {
+        matches!(
+            segment,
+            "authorization"
+                | "cookie"
+                | "key"
+                | "apikey"
+                | "token"
+                | "secret"
+                | "auth"
+                | "pin"
+                | "cred"
+                | "credential"
+                | "credentials"
+                | "password"
+                | "bearer"
+        )
+    });
     if credential_named {
-        return !value.is_empty();
+        return true;
     }
     if [
         "x-stainless-",
@@ -1638,7 +1646,7 @@ fn is_secret_header(name: &str, value: &str) -> bool {
     {
         return false;
     }
-    value.len() >= 4 && !matches!(value, "true" | "false" | "null")
+    true
 }
 
 fn replace_secrets(text: &mut String, secrets: &[&str]) -> bool {
