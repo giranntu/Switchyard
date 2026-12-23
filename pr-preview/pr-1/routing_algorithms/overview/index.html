@@ -1,20 +1,20 @@
 
 <!doctype html>
 <html lang="en" class="no-js">
-  <head>
+  <head><meta name="robots" content="noindex">
     
       <meta charset="utf-8">
       <meta name="viewport" content="width=device-width,initial-scale=1">
       
-        <meta name="description" content="Typed, composable LLM routing and format translation for Python">
+        <meta name="description" content="Embed libsy, Switchyard's Rust LLM routing library, in your gateway or agent harness">
       
       
       
       
-        <link rel="prev" href="../../architecture/">
+        <link rel="prev" href="../../integrations/nemo_relay/">
       
       
-        <link rel="next" href="../random_routing/">
+        <link rel="next" href="../llm_classifier_routing/">
       
       
         
@@ -290,6 +290,10 @@
   
     
     
+      
+        
+      
+    
     
     
       
@@ -362,34 +366,6 @@
 
               
             
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../known_issues/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Known Issues in 0.1.0
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
           </ul>
         </nav>
       
@@ -404,6 +380,16 @@
   
   
     
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
     
     
     
@@ -427,7 +413,7 @@
   <span class="md-ellipsis">
     
   
-    Guides
+    Integrate Switchyard
   
 
     
@@ -443,7 +429,7 @@
             <span class="md-nav__icon md-icon"></span>
             
   
-    Guides
+    Integrate Switchyard
   
 
           </label>
@@ -456,14 +442,14 @@
   
   
     <li class="md-nav__item">
-      <a href="../../guides/agent_launchers/" class="md-nav__link">
+      <a href="../../mechanics_of_libsy/" class="md-nav__link">
         
   
   
   <span class="md-ellipsis">
     
   
-    Agent Launchers
+    Mechanics of Libsy
   
 
     
@@ -477,44 +463,198 @@
 
               
             
-          </ul>
-        </nav>
-      
-    </li>
-  
-
-    
-      
-      
+              
+                
   
   
   
   
     
     
-    
-    
       
-        
-        
-      
-    
-    
-    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
-      
-        
-        
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" >
         
           
-          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="">
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_2" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../../protocols/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Switchyard Protocols
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_3_2" id="__nav_3_2_label" tabindex="0">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Switchyard Protocols
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../protocols/llm/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    LLM-Related Protocols
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../protocols/decisions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Decision Model-Related Protocols
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/host_integration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Embed in Your Gateway or Harness
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+      
+        
+      
+    
+    
+    
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_4" >
+        
+          
+          <label class="md-nav__link" for="__nav_3_4" id="__nav_3_4_label" tabindex="0">
             
   
   
   <span class="md-ellipsis">
     
   
-    Concepts
+    Gateways
   
 
     
@@ -525,12 +665,12 @@
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="false">
-          <label class="md-nav__title" for="__nav_4">
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_4_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3_4">
             <span class="md-nav__icon md-icon"></span>
             
   
-    Concepts
+    Gateways
   
 
           </label>
@@ -543,14 +683,14 @@
   
   
     <li class="md-nav__item">
-      <a href="../../architecture/" class="md-nav__link">
+      <a href="../../integrations/nemo_relay/" class="md-nav__link">
         
   
   
   <span class="md-ellipsis">
     
   
-    Architecture
+    NeMo Relay
   
 
     
@@ -559,6 +699,14 @@
   
 
       </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
     </li>
   
 
@@ -580,6 +728,12 @@
   
   
     
+    
+      
+        
+      
+        
+      
     
     
     
@@ -593,10 +747,10 @@
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" checked>
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" checked>
         
           
-          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="">
+          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="">
             
   
   
@@ -614,12 +768,83 @@
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="true">
-          <label class="md-nav__title" for="__nav_5">
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_4">
             <span class="md-nav__icon md-icon"></span>
             
   
     Routing
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4_1" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_4_1" id="__nav_4_1_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Algorithms
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_4_1_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_4_1">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Algorithms
   
 
           </label>
@@ -702,13 +927,91 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Choose a strategy">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#what-the-names-mean" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What the names mean
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#compare-the-strategies" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Compare the strategies
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#when-routing-will-not-help" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        When routing will not help
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#start-here" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Start here
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#auto" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Auto
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Auto">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#when-auto-does-not-route" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        When Auto does not route
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
-  <a href="#common-profile-shape" class="md-nav__link">
+  <a href="#common-route-shape" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Common profile shape
+        Common route shape
       
     </span>
   </a>
@@ -716,21 +1019,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#multiple-profiles" class="md-nav__link">
+  <a href="#direct-model-routes" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Multiple profiles
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#direct-targets-and-passthrough-aliases" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Direct targets and passthrough aliases
+        Direct model routes
       
     </span>
   </a>
@@ -749,10 +1041,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#how-session-affinity-composes" class="md-nav__link">
+  <a href="#run-a-deployment" class="md-nav__link">
     <span class="md-ellipsis">
       
-        How session affinity composes
+        Run a deployment
       
     </span>
   </a>
@@ -763,6 +1055,90 @@
   
 </nav>
       
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../llm_classifier_routing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Task (LLM Classifier)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../stage_router_routing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Execution (Stage Router)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../subagent_routing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Sub-Agent-Aware Routing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
     </li>
   
 
@@ -803,14 +1179,14 @@
   
   
     <li class="md-nav__item">
-      <a href="../llm_classifier_routing/" class="md-nav__link">
+      <a href="../composite_routing/" class="md-nav__link">
         
   
   
   <span class="md-ellipsis">
     
   
-    LLM Classifier Routing
+    Composite Routing
   
 
     
@@ -831,14 +1207,14 @@
   
   
     <li class="md-nav__item">
-      <a href="../sticky_routing/" class="md-nav__link">
+      <a href="../escalation_router_routing/" class="md-nav__link">
         
   
   
   <span class="md-ellipsis">
     
   
-    Sticky Routing
+    Escalation-Router Routing
   
 
     
@@ -859,14 +1235,78 @@
   
   
     <li class="md-nav__item">
-      <a href="../cascade_routing/" class="md-nav__link">
+      <a href="../advisor_gate_routing/" class="md-nav__link">
         
   
   
   <span class="md-ellipsis">
     
   
-    Cascade Routing
+    Advisor-Gate Routing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../vgr_routing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Verification-Gated Routing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../model_selection/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Choose Models
   
 
     
@@ -894,6 +1334,267 @@
   
   
     
+    
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Evaluate and Tune
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Evaluate and Tune
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../benchmarks/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Benchmarks
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5_2" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../../tuning/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tuning
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_5_2" id="__nav_5_2_label" tabindex="0">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_5_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Tuning
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tuning/foundations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Foundations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tuning/examples/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Examples
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tuning/ssim/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    SSIM
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
     
     
     
@@ -917,7 +1618,7 @@
   <span class="md-ellipsis">
     
   
-    Operations
+    Local Demo
   
 
     
@@ -933,7 +1634,7 @@
             <span class="md-nav__icon md-icon"></span>
             
   
-    Operations
+    Local Demo
   
 
           </label>
@@ -946,14 +1647,155 @@
   
   
     <li class="md-nav__item">
-      <a href="../../operations/context_window/" class="md-nav__link">
+      <a href="../../operations/local_evaluation/" class="md-nav__link">
         
   
   
   <span class="md-ellipsis">
     
   
-    Context-Window Handling
+    Run the Reference Server
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6_2" >
+        
+          
+          <label class="md-nav__link" for="__nav_6_2" id="__nav_6_2_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Local Agents
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_6_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Local Agents
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../recipes/single_provider_coding_agents/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Claude Code and Codex
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../integrations/pi/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    pi
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../integrations/oh_my_pi/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Oh My Pi
   
 
     
@@ -973,6 +1815,14 @@
     </li>
   
 
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
     
       
       
@@ -981,6 +1831,26 @@
   
   
     
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
     
     
     
@@ -1033,14 +1903,14 @@
   
   
     <li class="md-nav__item">
-      <a href="../../cli_reference/" class="md-nav__link">
+      <a href="../../reference/compatibility/" class="md-nav__link">
         
   
   
   <span class="md-ellipsis">
     
   
-    CLI Reference
+    API and Model Compatibility
   
 
     
@@ -1049,6 +1919,624 @@
   
 
       </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+    
+    
+    
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_7_2" >
+        
+          
+          <label class="md-nav__link" for="__nav_7_2" id="__nav_7_2_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Protocols
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_7_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_7_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Protocols
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_7_2_1" >
+        
+          
+          <label class="md-nav__link" for="__nav_7_2_1" id="__nav_7_2_1_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    LLM
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="3" aria-labelledby="__nav_7_2_1_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_7_2_1">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    LLM
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/protocols/llm_requests/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Requests
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/protocols/llm_responses/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Responses and Streams
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/protocols/translation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Translation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+    
+    
+    
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_7_2_2" >
+        
+          
+          <label class="md-nav__link" for="__nav_7_2_2" id="__nav_7_2_2_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Decision Models
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="3" aria-labelledby="__nav_7_2_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_7_2_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Decision Models
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/protocols/decision_questions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Questions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/protocols/decision_answers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Answers
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/toml_schema/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Runner Configuration (TOML)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/opentelemetry/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    OpenTelemetry
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/rust_api/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Rust API
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/context_window/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Context-Window Handling
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/troubleshooting/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Troubleshooting
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../known_issues/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Known Issues
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+    
+    
+    
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_7_9" >
+        
+          
+          <label class="md-nav__link" for="__nav_7_9" id="__nav_7_9_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Demo Server
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_7_9_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_7_9">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Demo Server
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../cli_reference/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CLI
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/soak_test/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Soak Testing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
     </li>
   
 
@@ -1098,13 +2586,91 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Choose a strategy">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#what-the-names-mean" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What the names mean
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#compare-the-strategies" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Compare the strategies
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#when-routing-will-not-help" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        When routing will not help
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#start-here" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Start here
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#auto" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Auto
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Auto">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#when-auto-does-not-route" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        When Auto does not route
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
-  <a href="#common-profile-shape" class="md-nav__link">
+  <a href="#common-route-shape" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Common profile shape
+        Common route shape
       
     </span>
   </a>
@@ -1112,21 +2678,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#multiple-profiles" class="md-nav__link">
+  <a href="#direct-model-routes" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Multiple profiles
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#direct-targets-and-passthrough-aliases" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Direct targets and passthrough aliases
+        Direct model routes
       
     </span>
   </a>
@@ -1145,10 +2700,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#how-session-affinity-composes" class="md-nav__link">
+  <a href="#run-a-deployment" class="md-nav__link">
     <span class="md-ellipsis">
       
-        How session affinity composes
+        Run a deployment
       
     </span>
   </a>
@@ -1176,153 +2731,505 @@
 
 
 <h1 id="routing-overview">Routing Overview<a class="headerlink" href="#routing-overview" title="Permanent link">&para;</a></h1>
-<p>Switchyard profile configs register profiles and targets as model IDs that
-clients can select through OpenAI Chat Completions, Anthropic Messages, or
-OpenAI Responses API requests. Start a profile config with:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>switchyard<span class="w"> </span>serve<span class="w"> </span>--config<span class="w"> </span>profiles.yaml<span class="w"> </span>--port<span class="w"> </span><span class="m">4000</span>
-</span></code></pre></div>
-<p>Use this page to choose a routing strategy first, then open its detailed page
-for configuration and tuning.</p>
+<p>The <code>switchyard-server</code> binary loads a native TOML deployment. Each route's <code>id</code>
+becomes a model ID available through OpenAI Chat Completions, Anthropic Messages,
+and OpenAI Responses requests.</p>
+<p>Use this page to choose a routing strategy, then open its detailed page for
+configuration and tuning. <a href="../../mechanics_of_libsy/">Mechanics of Libsy</a> explains
+the execution model; <a href="../../protocols/">Switchyard Protocols</a> explains the
+request and response data.</p>
 <h2 id="choose-a-strategy">Choose a strategy<a class="headerlink" href="#choose-a-strategy" title="Permanent link">&para;</a></h2>
+<p>Start with <strong>Auto</strong>. Choose Task or Execution when you want more control over
+how requests move between an efficient model and a capable one.</p>
 <table>
 <thead>
 <tr>
-<th>Strategy</th>
+<th>Choice</th>
 <th>Use it when</th>
-<th>Profile <code>type</code></th>
+<th>Route <code>type</code></th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td><a href="../random_routing/">Random Routing</a></td>
-<td>You need a fixed strong/weak split for A/B tests, baselines, or cost experiments.</td>
-<td><code>random-routing</code></td>
+<td><strong><a href="#auto">Auto</a></strong></td>
+<td>You want Switchyard's recommended preset.</td>
+<td><code>auto</code></td>
 </tr>
 <tr>
-<td><a href="../llm_classifier_routing/">LLM Classifier Routing</a></td>
-<td>Request content should decide whether a turn needs the weak or strong tier.</td>
-<td><code>llm-routing</code></td>
+<td><strong><a href="../llm_classifier_routing/">Task</a></strong></td>
+<td>You want an LLM to judge which model can handle the task.</td>
+<td><code>llm_classifier</code></td>
 </tr>
 <tr>
-<td><a href="../cascade_routing/">Cascade Routing</a></td>
-<td>Tool-result and agent-progress signals should route most turns without an extra classifier call.</td>
-<td><code>cascade</code></td>
+<td><strong><a href="../stage_router_routing/">Execution</a></strong></td>
+<td>You want tool results and agent progress to guide each request.</td>
+<td><code>stage_router</code></td>
 </tr>
 </tbody>
 </table>
-<p><a href="../sticky_routing/">Session Affinity (Sticky Routing)</a> is an opt-in feature of
-LLM classifier routing, not a standalone routing strategy. The classifier
-integrates the pin into its decision path. See
-<a href="#how-session-affinity-composes">How session affinity composes</a> for the exact
-behavior.</p>
-<h2 id="common-profile-shape">Common profile shape<a class="headerlink" href="#common-profile-shape" title="Permanent link">&para;</a></h2>
-<p>Profile configs separate provider connectivity, upstream targets, and
-client-facing profiles:</p>
-<div class="language-yaml highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="nt">endpoints</span><span class="p">:</span>
-</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="w">  </span><span class="nt">openrouter</span><span class="p">:</span>
-</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="w">    </span><span class="nt">api_key</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">${OPENROUTER_API_KEY}</span>
-</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a><span class="w">    </span><span class="nt">base_url</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">https://openrouter.ai/api/v1</span>
-</span><span id="__span-1-5"><a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a>
-</span><span id="__span-1-6"><a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a><span class="nt">targets</span><span class="p">:</span>
-</span><span id="__span-1-7"><a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a><span class="w">  </span><span class="nt">strong</span><span class="p">:</span>
-</span><span id="__span-1-8"><a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a><span class="w">    </span><span class="nt">endpoint</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">openrouter</span>
-</span><span id="__span-1-9"><a id="__codelineno-1-9" name="__codelineno-1-9" href="#__codelineno-1-9"></a><span class="w">    </span><span class="nt">model</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">openai/gpt-4o</span>
-</span><span id="__span-1-10"><a id="__codelineno-1-10" name="__codelineno-1-10" href="#__codelineno-1-10"></a><span class="w">    </span><span class="nt">format</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">openai</span>
-</span><span id="__span-1-11"><a id="__codelineno-1-11" name="__codelineno-1-11" href="#__codelineno-1-11"></a><span class="w">  </span><span class="nt">weak</span><span class="p">:</span>
-</span><span id="__span-1-12"><a id="__codelineno-1-12" name="__codelineno-1-12" href="#__codelineno-1-12"></a><span class="w">    </span><span class="nt">endpoint</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">openrouter</span>
-</span><span id="__span-1-13"><a id="__codelineno-1-13" name="__codelineno-1-13" href="#__codelineno-1-13"></a><span class="w">    </span><span class="nt">model</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">openai/gpt-4o-mini</span>
-</span><span id="__span-1-14"><a id="__codelineno-1-14" name="__codelineno-1-14" href="#__codelineno-1-14"></a><span class="w">    </span><span class="nt">format</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">openai</span>
-</span><span id="__span-1-15"><a id="__codelineno-1-15" name="__codelineno-1-15" href="#__codelineno-1-15"></a>
-</span><span id="__span-1-16"><a id="__codelineno-1-16" name="__codelineno-1-16" href="#__codelineno-1-16"></a><span class="nt">profiles</span><span class="p">:</span>
-</span><span id="__span-1-17"><a id="__codelineno-1-17" name="__codelineno-1-17" href="#__codelineno-1-17"></a><span class="w">  </span><span class="nt">smart</span><span class="p">:</span>
-</span><span id="__span-1-18"><a id="__codelineno-1-18" name="__codelineno-1-18" href="#__codelineno-1-18"></a><span class="w">    </span><span class="nt">type</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">random-routing</span>
-</span><span id="__span-1-19"><a id="__codelineno-1-19" name="__codelineno-1-19" href="#__codelineno-1-19"></a><span class="w">    </span><span class="nt">strong</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">strong</span>
-</span><span id="__span-1-20"><a id="__codelineno-1-20" name="__codelineno-1-20" href="#__codelineno-1-20"></a><span class="w">    </span><span class="nt">weak</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">weak</span>
-</span><span id="__span-1-21"><a id="__codelineno-1-21" name="__codelineno-1-21" href="#__codelineno-1-21"></a><span class="w">    </span><span class="nt">strong_probability</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">0.3</span>
+<p>Task uses the LLM classifier's <code>capability</code> mode. Its <code>classify_trigger</code> setting
+controls whether the judge runs for each request, each user turn, or once per
+session. Execution uses the stage router, which reads tool-result history and
+can optionally call an LLM judge. The TOML configuration keys are unchanged.</p>
+<p>Whichever strategy you choose, the two models you put behind it matter more than
+any threshold. See <a href="../model_selection/">Model Selection</a>. To tune cost against
+quality, see <a href="../../tuning/examples/">Examples</a>.</p>
+<h3 id="what-the-names-mean">What the names mean<a class="headerlink" href="#what-the-names-mean" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Name</th>
+<th>Route <code>type</code></th>
+<th>What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="#auto">Auto</a></td>
+<td><code>auto</code></td>
+<td>The Execution preset with fixed settings.</td>
+</tr>
+<tr>
+<td><a href="../llm_classifier_routing/">Task</a></td>
+<td><code>llm_classifier</code>, <code>mode = "capability"</code></td>
+<td>A judge reads the task before the turn is served and picks the strong or weak model.</td>
+</tr>
+<tr>
+<td><a href="../stage_router_routing/">Execution</a></td>
+<td><code>stage_router</code></td>
+<td>Tool results from the last few turns pick the capable or efficient model for each turn.</td>
+</tr>
+<tr>
+<td><a href="../composite_routing/">Composite</a></td>
+<td><code>composite</code></td>
+<td>A judge picks the starting tier at each user turn. Execution runs the turns in between.</td>
+</tr>
+<tr>
+<td><a href="../stage_router_routing/#plan-and-execute">Plan/Execute</a></td>
+<td><code>stage_router</code> with <code>picker = "capable_first"</code></td>
+<td>The capable model plans. Stage can switch to efficient based on tool results, then hold that tier for the rest of the session.</td>
+</tr>
+<tr>
+<td><a href="../escalation_router_routing/">Escalation</a></td>
+<td><code>llm_classifier</code>, <code>mode = "escalation"</code></td>
+<td>The weak model serves until a judge reports the same failure on consecutive turns. Then the session latches to the strong model.</td>
+</tr>
+<tr>
+<td><a href="../llm_classifier_routing/#custom-multi-target-routing">Custom</a></td>
+<td><code>llm_classifier</code>, <code>mode = "custom"</code></td>
+<td>Your own judge prompt and schema choose among any number of targets.</td>
+</tr>
+<tr>
+<td><a href="../advisor_gate_routing/">Advisor Gate</a></td>
+<td><code>advisor</code></td>
+<td>One executor serves every turn. A stronger advisor reviews its plans and "done" claims.</td>
+</tr>
+<tr>
+<td><a href="../vgr_routing/">Verification-Gated</a></td>
+<td><code>vgr</code></td>
+<td>An efficient model drafts. Verified answers stay on the efficient tier, and everything else goes to the capable model.</td>
+</tr>
+<tr>
+<td><a href="../prefill_routing/">Prefill</a></td>
+<td><code>prefill_router</code></td>
+<td>A classifier you train on the prompt's hidden states picks the target. Experimental: Switchyard supplies no checkpoint, exporter, or encoder assets.</td>
+</tr>
+<tr>
+<td><a href="../random_routing/">Random</a></td>
+<td><code>random</code></td>
+<td>A fixed traffic split.</td>
+</tr>
+<tr>
+<td><a href="#direct-model-routes">Fixed</a></td>
+<td><code>passthrough</code></td>
+<td>One target, no decision.</td>
+</tr>
+<tr>
+<td><a href="../subagent_routing/">Sub-agent</a></td>
+<td><code>subagents</code> table</td>
+<td>A separate policy for delegated sub-agent work on <code>passthrough</code>, <code>stage_router</code>, and <code>composite</code> routes.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="compare-the-strategies">Compare the strategies<a class="headerlink" href="#compare-the-strategies" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Route <code>type</code></th>
+<th>Decides from</th>
+<th>Extra model calls</th>
+<th>Switches</th>
+<th>Session ID</th>
+<th>When it cannot decide</th>
+<th>Measured</th>
+<th>Start from</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>auto</code></td>
+<td>Tool results in the request</td>
+<td>None</td>
+<td>Every request</td>
+<td>Optional. Keeps the capable hold.</td>
+<td>Efficient tier</td>
+<td>The preset of the measured <code>stage_router</code> settings, with a shorter window. See <a href="#auto">Auto</a>.</td>
+<td>The <a href="../../operations/local_evaluation/#configure-your-model-pool">local evaluation</a> route file</td>
+</tr>
+<tr>
+<td><code>stage_router</code></td>
+<td>Tool results in the request</td>
+<td>Optional judge on ambiguous turns</td>
+<td>Every request</td>
+<td>Optional. Keeps the capable hold.</td>
+<td>Picker default</td>
+<td><a href="../../benchmarks/">Terminal-Bench 2.1 and DeepSWE results</a> with the <a href="https://github.com/NVIDIA-NeMo/Switchyard/blob/4ab84079a2e05e32e0bcb40ca5b96562255b174e/benchmark/routing-profiles/deepswe-v11-stage-router-luna-sol.toml">DeepSWE v1.1 profile</a></td>
+<td>That profile</td>
+</tr>
+<tr>
+<td><code>llm_classifier</code>, capability</td>
+<td>A judge's view of the task</td>
+<td>One judge call per request, user turn, or session</td>
+<td>Per trigger</td>
+<td>Optional. Needed to retain a verdict.</td>
+<td>Strong target</td>
+<td><a href="../../benchmarks/#terminal-bench-21">Terminal-Bench 2.1 results</a> for an LLM judge and for Jev as a decision judge. The LLM-judge config is not published; a <a href="https://github.com/NVIDIA-NeMo/Switchyard/blob/4ab84079a2e05e32e0bcb40ca5b96562255b174e/benchmark/server-configs/tb-lite-llm-classifier-opus-kimi-gemini.toml">smoke-test config</a> is checked in.</td>
+<td>That config</td>
+</tr>
+<tr>
+<td><code>llm_classifier</code>, escalation</td>
+<td>A judge's view of the finished weak turn</td>
+<td>One judge call per unlatched turn</td>
+<td>Latches once. Reversible with de-escalation.</td>
+<td>Required to latch. Without it, <code>confirmations = 1</code> escalates single turns only.</td>
+<td>An unreadable verdict keeps the current tier. A failed judge call stops the request in the server.</td>
+<td><a href="../../benchmarks/#terminal-bench-21">Terminal-Bench 2.1 results</a> with the <a href="https://github.com/NVIDIA-NeMo/Switchyard/blob/4ab84079a2e05e32e0bcb40ca5b96562255b174e/benchmark/routing-profiles/tb21-escalation-opus-glm-deepseek.toml">checked-in profile</a>, and a <a href="https://www.langchain.com/blog/switchyard-agent-routing-benchmark">public report</a></td>
+<td>That profile</td>
+</tr>
+<tr>
+<td><code>llm_classifier</code>, custom</td>
+<td>Your judge's verdict</td>
+<td>One judge call per trigger</td>
+<td>Per trigger</td>
+<td>Optional. Needed to retain a verdict.</td>
+<td><code>default_target</code></td>
+<td><a href="https://github.com/NVIDIA-NeMo/Switchyard/blob/4ab84079a2e05e32e0bcb40ca5b96562255b174e/benchmark/routing-profiles/tau2-telecom-custom-opus-qwen-balanced.toml">tau2 profiles</a></td>
+<td>That profile</td>
+</tr>
+<tr>
+<td><code>composite</code></td>
+<td>A judge at each user turn, tool results in between</td>
+<td>One judge call per user turn or session</td>
+<td>Every request, with a per-user-turn default</td>
+<td>Required, or <code>message_hash_fallback</code></td>
+<td>Last tier, else efficient</td>
+<td>Not benchmarked</td>
+<td><a href="../composite_routing/#configuration">Composite Routing</a></td>
+</tr>
+<tr>
+<td><code>stage_router</code>, plan/execute settings</td>
+<td>Stage scores recent tool results.</td>
+<td>Stage makes no classifier calls.</td>
+<td>Stage holds efficient after a switch.</td>
+<td>A stable ID is required from the first planning request to retain the hold.</td>
+<td>Stage selects capable.</td>
+<td><a href="../../benchmarks/#deepswe-v11">GPT-6 benchmark results</a>. The <a href="../../benchmarks/#deepswe">historical Plan/Execute results</a> used the removed implementation.</td>
+<td>See <a href="../stage_router_routing/#plan-and-execute">Plan/Execute with Stage</a>.</td>
+</tr>
+<tr>
+<td><code>advisor</code></td>
+<td>The executor's terminal turn</td>
+<td>One advisor review per gated turn, up to <code>max_reviews</code></td>
+<td>Never. One executor serves.</td>
+<td>Scopes the review budget</td>
+<td>An unreadable verdict or a failed advisor call lets the buffered executor turn through (<code>fail_open</code>, default <code>true</code>). <code>fail_open = false</code> stops the request.</td>
+<td><a href="../../benchmarks/#deepswe">DeepSWE results</a> with the <a href="https://github.com/NVIDIA-NeMo/Switchyard/blob/4ab84079a2e05e32e0bcb40ca5b96562255b174e/benchmark/routing-profiles/deepswe-v11-advisor-gate-luna-sol.toml">DeepSWE v1.1 profile</a></td>
+<td>That profile</td>
+</tr>
+<tr>
+<td><code>vgr</code></td>
+<td>Evidence about an efficient candidate</td>
+<td>Verifier and judge calls</td>
+<td>Per final answer</td>
+<td>See <a href="../vgr_routing/">the page</a></td>
+<td>Capable tier</td>
+<td>Not benchmarked. Planned for 0.4.0.</td>
+<td><a href="https://github.com/NVIDIA-NeMo/Switchyard/blob/4ab84079a2e05e32e0bcb40ca5b96562255b174e/examples/vgr-local-servers.toml"><code>examples/vgr-local-servers.toml</code></a></td>
+</tr>
+<tr>
+<td><code>prefill_router</code></td>
+<td>Hidden states of the prompt</td>
+<td>Encoder inference, no provider call</td>
+<td>Every request</td>
+<td>Not required</td>
+<td>Checkpoint output</td>
+<td>Experimental. No checkpoint is supplied.</td>
+<td><a href="../../reference/toml_schema/#prefill_router">Schema example</a></td>
+</tr>
+<tr>
+<td><code>random</code></td>
+<td>Weights</td>
+<td>None</td>
+<td>Every request</td>
+<td>Not required</td>
+<td>Not applicable</td>
+<td>Utility</td>
+<td><a href="../random_routing/">Random Routing</a></td>
+</tr>
+<tr>
+<td><code>passthrough</code></td>
+<td>Nothing</td>
+<td>None</td>
+<td>Never</td>
+<td>Not required</td>
+<td>Not applicable</td>
+<td>Utility</td>
+<td><a href="../../reference/toml_schema/#passthrough">Schema</a></td>
+</tr>
+<tr>
+<td><code>noop</code></td>
+<td>Nothing</td>
+<td>None</td>
+<td>Never</td>
+<td>Not required</td>
+<td>Not applicable</td>
+<td>Smoke test</td>
+<td><a href="../../reference/toml_schema/#noop">Schema</a></td>
+</tr>
+</tbody>
+</table>
+<p>Every route streams the served model's reply. Three hold a turn back first.
+Escalation buffers the weak reply until the judge rules on it. <code>advisor</code> holds a
+gated turn until the review finishes. <code>vgr</code> holds a local candidate until it is
+verified. Task judges before the turn is served, which adds the judge's latency
+to every judged request.</p>
+<p>"Measured" links the <a href="../../benchmarks/">Benchmarks</a> page, the checked-in
+profile, or the public report a result comes from. The <code>capable_first</code> picker
+and <code>prefill_router</code> are experimental. See
+<a href="../model_selection/#measured-pairs">Model Selection</a> for the measured model
+pairs.</p>
+<h3 id="when-routing-will-not-help">When routing will not help<a class="headerlink" href="#when-routing-will-not-help" title="Permanent link">&para;</a></h3>
+<p>Each strategy page lists the cases it does not fit:
+<a href="../stage_router_routing/#when-not-to-use-stage-router">stage router</a> and
+<a href="../escalation_router_routing/#when-not-to-use-escalation-routing">escalation</a>.
+These cases apply across strategies:</p>
+<ul>
+<li><strong>Requests carry no session ID.</strong> Escalation never latches, at any
+  <code>confirmations</code>. Composite cannot retain the tier. Task with <code>user_turn</code> or
+  <code>new_session</code> judges every request. Plan/Execute and Execution retain no
+  tier holds. Send <code>x-switchyard-session-id</code>, or use a strategy that decides
+  from the request alone.</li>
+<li><strong>Both tiers resolve to the same model, or the efficient model is the stronger
+  one.</strong> Routing then only adds cost. Run the
+  <a href="../model_selection/#check-for-an-inverted-pair">inverted-pair check</a> first.</li>
+<li><strong>Chat-only traffic on Auto or Execution.</strong> With no tool results the signals
+  abstain and every turn lands on the efficient tier. Use Task or Composite,
+  which judge the request itself.</li>
+<li><strong>Responses continuations by ID.</strong> A client that sends <code>previous_response_id</code>
+  with new input, and no history, hides the tool calls that Execution and
+  Plan/Execute read. See
+  <a href="../llm_classifier_routing/#responses-continuations-by-id">Responses continuations by ID</a>
+  and the
+  <a href="../stage_router_routing/#plan-and-execute">Plan/Execute history requirement</a>.</li>
+<li><strong>A judge that cannot return schema-valid JSON.</strong> Task then sends every request
+  to the strong target, Execution falls back to the picker default, and
+  escalation never latches. When the provider rejects the judge request
+  outright, escalation turns fail with that error instead. Run the
+  <a href="../model_selection/#2-structured-output">structured output check</a> and see
+  <a href="../llm_classifier_routing/#judge-model-compatibility">Judge model compatibility</a>.</li>
+<li><strong>A judge on every tool step.</strong> Task's default <code>classify_trigger = "every_request"</code>
+  judges every tool continuation. An agent that makes twenty tool calls causes
+  twenty-one judge calls for one task. Use <code>user_turn</code> with a session ID, or
+  Execution, which reads the tool results without a model call. See
+  <a href="../llm_classifier_routing/#when-the-judge-runs">When the judge runs</a>.</li>
+<li><strong>Sub-agent traffic without identity.</strong> A <code>subagents</code> policy applies only when
+  the harness sends sub-agent identity. Otherwise delegated requests follow the
+  parent route. The server logs a warning for Claude Code versions known to lack
+  child identity; other harnesses give no log line. See
+  <a href="../subagent_routing/">Sub-Agent-Aware Routing</a>.</li>
+</ul>
+<h3 id="start-here">Start here<a class="headerlink" href="#start-here" title="Permanent link">&para;</a></h3>
+<p>Three starting points. Each names a strategy, a file in this repository to copy,
+and the one dial to move first.</p>
+<ol>
+<li><strong>A coding agent, and cost comes first.</strong> Start with <code>auto</code>. When you need to
+   tune, copy the
+   <a href="https://github.com/NVIDIA-NeMo/Switchyard/blob/4ab84079a2e05e32e0bcb40ca5b96562255b174e/benchmark/routing-profiles/deepswe-v11-stage-router-luna-sol.toml">DeepSWE stage profile</a>
+   and move <code>confidence_threshold</code> as described in
+   <a href="../stage_router_routing/#tuning-confidence_threshold">Tuning <code>confidence_threshold</code></a>.</li>
+<li><strong>Long sessions where the cheap model should run until a judge reports that it is failing.</strong>
+   Use escalation. Copy the
+   <a href="https://github.com/NVIDIA-NeMo/Switchyard/blob/4ab84079a2e05e32e0bcb40ca5b96562255b174e/benchmark/routing-profiles/tb21-escalation-opus-glm-deepseek.toml">escalation profile</a>,
+   send a session ID, and move <code>confirmations</code> as described in
+   <a href="../escalation_router_routing/#tuning-options">Tuning options</a>.</li>
+<li><strong>One executor you want to keep, with a stronger model as a quality gate.</strong>
+   Use the advisor gate. Copy the
+   <a href="https://github.com/NVIDIA-NeMo/Switchyard/blob/4ab84079a2e05e32e0bcb40ca5b96562255b174e/benchmark/routing-profiles/deepswe-v11-advisor-gate-luna-sol.toml">DeepSWE advisor profile</a>
+   and move <code>max_reviews</code> together with <code>gate_min_tool_results</code> as described in
+   <a href="../advisor_gate_routing/#tuning">Tuning</a>.</li>
+</ol>
+<p>For multi-turn support traffic with few tool results, the
+<a href="https://github.com/NVIDIA-NeMo/Switchyard/blob/4ab84079a2e05e32e0bcb40ca5b96562255b174e/benchmark/routing-profiles/tau2-telecom-custom-opus-qwen-balanced.toml">tau2 custom-classifier profiles</a>
+are the measured starting point. Their dial is the judge rubric in <code>prompt</code>.</p>
+<h3 id="auto">Auto<a class="headerlink" href="#auto" title="Permanent link">&para;</a></h3>
+<p>Auto is a preset, not a separate routing algorithm. An <code>auto</code> route builds a
+stage router with these settings. It does not compare strategies at runtime.</p>
+<table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Value</th>
+<th>What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>picker</code></td>
+<td><code>efficient_first</code></td>
+<td>The efficient tier serves a turn when the tool signals are not confident.</td>
+</tr>
+<tr>
+<td><code>confidence_threshold</code></td>
+<td><code>0.5</code></td>
+<td>How strongly the tool signals must agree before they pick a tier on their own.</td>
+</tr>
+<tr>
+<td><code>recent_turn_window</code></td>
+<td><code>3</code></td>
+<td>How many recent tool results the signals are computed over.</td>
+</tr>
+<tr>
+<td><code>hold_turns</code></td>
+<td><code>2</code></td>
+<td>How many turns stay on a tier after switching to it, skipping signal processing and classification for endpoint holds.</td>
+</tr>
+<tr>
+<td>Classifier</td>
+<td>none</td>
+<td>No LLM judge is called.</td>
+</tr>
+</tbody>
+</table>
+<p>Auto accepts no tuning keys. To change a setting, write the equivalent
+<code>stage_router</code> route shown in the <a href="../../reference/toml_schema/#auto">TOML schema</a>
+and edit it there. Choose the two models with the
+<a href="../model_selection/">model selection guide</a>. To tune the rewritten route, start
+with <a href="../../tuning/foundations/#before-you-start">Before you start</a> in Tuning
+Foundations.</p>
+<p>The <code>capable_first</code> picker is <a href="../stage_router_routing/#pickers">experimental</a>.</p>
+<h4 id="when-auto-does-not-route">When Auto does not route<a class="headerlink" href="#when-auto-does-not-route" title="Permanent link">&para;</a></h4>
+<p>Auto decides from tool results in the request. In these cases every request goes
+to one tier:</p>
+<ul>
+<li><strong>No tool results in the request.</strong> Chat-only requests, and the first request
+  of an agent session, carry no tool history. The signals abstain and the
+  efficient tier serves the turn. This is by design. <code>GET /v1/stats</code> counts these
+  turns under <code>algorithm_stats.stage_router.routing_decisions.fall_open</code>. See
+  <a href="../../operations/local_evaluation/#verify-routing-is-active">Verify routing is active</a>.</li>
+<li><strong>Both tiers name the same target.</strong> The server accepts a route whose
+  <code>capable_target</code> and <code>efficient_target</code> are the same target. Every request then
+  goes to that one model, and <code>GET /v1/stats</code> lists a single entry under <code>.models</code>.</li>
+<li><strong>No session ID on the request.</strong> The capable hold is kept per session. A
+  request without a session ID gets fresh state, so a hold set by one request is
+  gone on the next. Requests with a session ID but no agent ID share one hold
+  within that session.</li>
+</ul>
+<p>A critical error, a repeated identical failure, or a context-compaction marker in
+the tool history still sends the turn to the capable tier. See
+<a href="../stage_router_routing/#decision-sources">decision sources</a>.</p>
+<p>Auto uses the settings of the published stage-router results, with two
+differences: those runs set <code>recent_turn_window = 5</code> and added a handoff note.
+Every published result comes from a coding agent whose requests carry tool
+results. The <a href="../model_selection/#measured-pairs">model selection guide</a> lists the
+measured model pairs.</p>
+<h2 id="common-route-shape">Common route shape<a class="headerlink" href="#common-route-shape" title="Permanent link">&para;</a></h2>
+<p>A deployment has three layers. LLM clients describe how to reach a provider,
+targets name models on those clients, and routes decide which target serves a
+request:</p>
+<div class="language-toml highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="n">schema_version</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1</span>
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="k">[llm_clients.openrouter]</span>
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="n">format</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;openai_chat&quot;</span>
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="n">base_url</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;https://openrouter.ai/api/v1&quot;</span>
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a><span class="n">api_key_env</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;OPENROUTER_API_KEY&quot;</span>
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>
+</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a><span class="k">[targets.strong]</span>
+</span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a><span class="n">id</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;openai/gpt-4o&quot;</span>
+</span><span id="__span-0-10"><a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a><span class="n">llm_client</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;openrouter&quot;</span>
+</span><span id="__span-0-11"><a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a>
+</span><span id="__span-0-12"><a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a><span class="k">[targets.weak]</span>
+</span><span id="__span-0-13"><a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a><span class="n">id</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;openai/gpt-4o-mini&quot;</span>
+</span><span id="__span-0-14"><a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a><span class="n">llm_client</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;openrouter&quot;</span>
+</span><span id="__span-0-15"><a id="__codelineno-0-15" name="__codelineno-0-15" href="#__codelineno-0-15"></a>
+</span><span id="__span-0-16"><a id="__codelineno-0-16" name="__codelineno-0-16" href="#__codelineno-0-16"></a><span class="k">[routes.fast]</span>
+</span><span id="__span-0-17"><a id="__codelineno-0-17" name="__codelineno-0-17" href="#__codelineno-0-17"></a><span class="n">id</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;fast&quot;</span>
+</span><span id="__span-0-18"><a id="__codelineno-0-18" name="__codelineno-0-18" href="#__codelineno-0-18"></a><span class="n">type</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;passthrough&quot;</span>
+</span><span id="__span-0-19"><a id="__codelineno-0-19" name="__codelineno-0-19" href="#__codelineno-0-19"></a><span class="n">target</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;weak&quot;</span>
+</span><span id="__span-0-20"><a id="__codelineno-0-20" name="__codelineno-0-20" href="#__codelineno-0-20"></a>
+</span><span id="__span-0-21"><a id="__codelineno-0-21" name="__codelineno-0-21" href="#__codelineno-0-21"></a><span class="k">[routes.smart]</span>
+</span><span id="__span-0-22"><a id="__codelineno-0-22" name="__codelineno-0-22" href="#__codelineno-0-22"></a><span class="n">id</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;smart&quot;</span>
+</span><span id="__span-0-23"><a id="__codelineno-0-23" name="__codelineno-0-23" href="#__codelineno-0-23"></a><span class="n">type</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;random&quot;</span>
+</span><span id="__span-0-24"><a id="__codelineno-0-24" name="__codelineno-0-24" href="#__codelineno-0-24"></a><span class="n">targets</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">&quot;strong&quot;</span><span class="p">,</span><span class="w"> </span><span class="s2">&quot;weak&quot;</span><span class="p">]</span>
+</span><span id="__span-0-25"><a id="__codelineno-0-25" name="__codelineno-0-25" href="#__codelineno-0-25"></a><span class="n">weights</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="mi">3</span><span class="p">,</span><span class="w"> </span><span class="mi">7</span><span class="p">]</span>
 </span></code></pre></div>
-<p>The profile ID (<code>smart</code>) is the model ID clients send when they want the
-routing policy. Target IDs (<code>strong</code> and <code>weak</code>) are also directly selectable.
-When an upstream model ID differs from its target ID, the profile server
-registers that model ID as an additional direct alias.</p>
+<p>Clients send a route's <code>id</code> (<code>fast</code> or <code>smart</code>) as the request's model ID. The
+table name in <code>[routes.smart]</code> is local to the file; only <code>id</code> is visible to
+clients. A single deployment can serve multiple routes on the same host and port.</p>
+<p>Credentials stay outside the file: <code>api_key_env</code> names an environment variable
+that is read at startup. Omit it for an upstream that needs no credential, such
+as a local model server.</p>
 <p>The examples use model IDs from the
 <a href="https://openrouter.ai/api/v1/models">OpenRouter model catalog</a>. Select IDs
 available to your account before deploying; catalog availability can change.</p>
-<h2 id="multiple-profiles">Multiple profiles<a class="headerlink" href="#multiple-profiles" title="Permanent link">&para;</a></h2>
-<p>A single file can declare multiple profiles over the same targets. Each
-profile and target appears on <code>GET /v1/models</code>:</p>
-<div class="language-yaml highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="nt">profiles</span><span class="p">:</span>
-</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a><span class="w">  </span><span class="nt">fast</span><span class="p">:</span>
-</span><span id="__span-2-3"><a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a><span class="w">    </span><span class="nt">type</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">passthrough</span>
-</span><span id="__span-2-4"><a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a><span class="w">    </span><span class="nt">target</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">weak</span>
-</span><span id="__span-2-5"><a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a>
-</span><span id="__span-2-6"><a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a><span class="w">  </span><span class="nt">smart</span><span class="p">:</span>
-</span><span id="__span-2-7"><a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a><span class="w">    </span><span class="nt">type</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">random-routing</span>
-</span><span id="__span-2-8"><a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a><span class="w">    </span><span class="nt">strong</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">strong</span>
-</span><span id="__span-2-9"><a id="__codelineno-2-9" name="__codelineno-2-9" href="#__codelineno-2-9"></a><span class="w">    </span><span class="nt">weak</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">weak</span>
-</span><span id="__span-2-10"><a id="__codelineno-2-10" name="__codelineno-2-10" href="#__codelineno-2-10"></a><span class="w">    </span><span class="nt">strong_probability</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">0.3</span>
+<h2 id="direct-model-routes">Direct model routes<a class="headerlink" href="#direct-model-routes" title="Permanent link">&para;</a></h2>
+<p>A <code>passthrough</code> route registers one target under one model ID with no routing
+decision:</p>
+<div class="language-toml highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="k">[routes.fast]</span>
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="n">id</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;fast&quot;</span>
+</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="n">type</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;passthrough&quot;</span>
+</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a><span class="n">target</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;weak&quot;</span>
 </span></code></pre></div>
-<p>Use the profile ID to select policy behavior (<code>fast</code> or <code>smart</code>) and a target ID
-to bypass routing (<code>weak</code> or <code>strong</code>).</p>
-<h2 id="direct-targets-and-passthrough-aliases">Direct targets and passthrough aliases<a class="headerlink" href="#direct-targets-and-passthrough-aliases" title="Permanent link">&para;</a></h2>
-<p>For new profile configs, use one public model concept:</p>
-<ul>
-<li>Select a target ID directly when its configured name is the client-facing
-  name you want.</li>
-<li>Add a <code>type: passthrough</code> profile only when you need another stable alias for
-  that target, such as <code>fast</code> above.</li>
-</ul>
-<p>Both choices call the same single target. There is no <code>type: model</code> profile in
-the current profile schema.</p>
-<p>The deprecated <code>--routing-profiles</code> route-bundle format has a separate legacy
-distinction: <code>type: model</code> registers one explicit alias without model discovery,
-while <code>type: passthrough</code> queries the upstream model catalog and registers the
-discovered models too. That distinction applies only to legacy <code>routes:</code>
-bundles used by the launcher compatibility path.</p>
+<p>Use a routing strategy instead when requests must be split or classified across
+targets. There is no catalog auto-discovery, so to expose several upstream
+models, add one <code>passthrough</code> route per model.</p>
 <h2 id="self-hosted-targets">Self-hosted targets<a class="headerlink" href="#self-hosted-targets" title="Permanent link">&para;</a></h2>
-<p>Any profile target can point at an OpenAI-compatible model server you operate.
-For example, start a local vLLM server:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>vllm<span class="w"> </span>serve<span class="w"> </span>./my-rl-qwen<span class="w"> </span>--served-model-name<span class="w"> </span>my-rl-qwen<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
+<p>Any target can point at an OpenAI-compatible model server you operate. For
+example, start a local vLLM server:</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>vllm<span class="w"> </span>serve<span class="w"> </span>./my-rl-qwen<span class="w"> </span>--served-model-name<span class="w"> </span>my-rl-qwen<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
 </span></code></pre></div>
-<p>Then declare it as a normal endpoint and target:</p>
-<div class="language-yaml highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="nt">endpoints</span><span class="p">:</span>
-</span><span id="__span-4-2"><a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a><span class="w">  </span><span class="nt">local</span><span class="p">:</span>
-</span><span id="__span-4-3"><a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a><span class="w">    </span><span class="nt">base_url</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">http://localhost:8000/v1</span>
-</span><span id="__span-4-4"><a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a><span class="w">    </span><span class="nt">api_key</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">dummy</span>
-</span><span id="__span-4-5"><a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a>
-</span><span id="__span-4-6"><a id="__codelineno-4-6" name="__codelineno-4-6" href="#__codelineno-4-6"></a><span class="nt">targets</span><span class="p">:</span>
-</span><span id="__span-4-7"><a id="__codelineno-4-7" name="__codelineno-4-7" href="#__codelineno-4-7"></a><span class="w">  </span><span class="nt">local-weak</span><span class="p">:</span>
-</span><span id="__span-4-8"><a id="__codelineno-4-8" name="__codelineno-4-8" href="#__codelineno-4-8"></a><span class="w">    </span><span class="nt">endpoint</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">local</span>
-</span><span id="__span-4-9"><a id="__codelineno-4-9" name="__codelineno-4-9" href="#__codelineno-4-9"></a><span class="w">    </span><span class="nt">model</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">my-rl-qwen</span>
-</span><span id="__span-4-10"><a id="__codelineno-4-10" name="__codelineno-4-10" href="#__codelineno-4-10"></a><span class="w">    </span><span class="nt">format</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">openai</span>
-</span><span id="__span-4-11"><a id="__codelineno-4-11" name="__codelineno-4-11" href="#__codelineno-4-11"></a>
-</span><span id="__span-4-12"><a id="__codelineno-4-12" name="__codelineno-4-12" href="#__codelineno-4-12"></a><span class="nt">profiles</span><span class="p">:</span>
-</span><span id="__span-4-13"><a id="__codelineno-4-13" name="__codelineno-4-13" href="#__codelineno-4-13"></a><span class="w">  </span><span class="nt">fast-local</span><span class="p">:</span>
-</span><span id="__span-4-14"><a id="__codelineno-4-14" name="__codelineno-4-14" href="#__codelineno-4-14"></a><span class="w">    </span><span class="nt">type</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">passthrough</span>
-</span><span id="__span-4-15"><a id="__codelineno-4-15" name="__codelineno-4-15" href="#__codelineno-4-15"></a><span class="w">    </span><span class="nt">target</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">local-weak</span>
+<p>Then declare it as its own LLM client and target. The client needs no
+<code>api_key_env</code> when the server does not require a credential:</p>
+<div class="language-toml highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="k">[llm_clients.local_vllm]</span>
+</span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="n">format</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;openai_chat&quot;</span>
+</span><span id="__span-3-3"><a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a><span class="n">base_url</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;http://localhost:8000/v1&quot;</span>
+</span><span id="__span-3-4"><a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a>
+</span><span id="__span-3-5"><a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a><span class="k">[targets.local]</span>
+</span><span id="__span-3-6"><a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a><span class="n">id</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;my-rl-qwen&quot;</span>
+</span><span id="__span-3-7"><a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a><span class="n">llm_client</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;local_vllm&quot;</span>
+</span><span id="__span-3-8"><a id="__codelineno-3-8" name="__codelineno-3-8" href="#__codelineno-3-8"></a>
+</span><span id="__span-3-9"><a id="__codelineno-3-9" name="__codelineno-3-9" href="#__codelineno-3-9"></a><span class="k">[routes.local]</span>
+</span><span id="__span-3-10"><a id="__codelineno-3-10" name="__codelineno-3-10" href="#__codelineno-3-10"></a><span class="n">id</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;local&quot;</span>
+</span><span id="__span-3-11"><a id="__codelineno-3-11" name="__codelineno-3-11" href="#__codelineno-3-11"></a><span class="n">type</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;passthrough&quot;</span>
+</span><span id="__span-3-12"><a id="__codelineno-3-12" name="__codelineno-3-12" href="#__codelineno-3-12"></a><span class="n">target</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;local&quot;</span>
 </span></code></pre></div>
-<p>Reference <code>local-weak</code> from any routing profile field that accepts a target ID,
-including <code>strong</code>, <code>weak</code>, <code>target</code>, or <code>targets</code>. Switchyard does not start or
-manage the model server; it only sends requests to the configured endpoint.</p>
-<h2 id="how-session-affinity-composes">How session affinity composes<a class="headerlink" href="#how-session-affinity-composes" title="Permanent link">&para;</a></h2>
-<p>Session affinity is configured directly on the LLM classifier router. It is not
-a generic wrapper applied after every routing strategy. After the configured
-warmup, the first confident policy, tool-planning, or alignment verdict pins
-the tier. Abstain, low-confidence, missing-signal, and fail-open decisions never
-pin. The classifier and tier selector share one affinity store, and later turns
-check that store before classification, reuse the tier, and skip the classifier
-call.</p>
-<p>Pins use a bounded in-process LRU keyed from the stable conversation prefix.
-They are not shared across workers or restarts. See
-<a href="../sticky_routing/">Sticky Routing</a> for configuration and key derivation.</p>
-<p>Random and cascade routing do not expose session-affinity settings; they
-continue to make a routing decision for each request.</p>
-<div class="admonition note">
-<p class="admonition-title">CLI schema availability</p>
-<p>The CLI currently accepts these settings in a <code>deterministic</code> entry in a
-<code>routes:</code> bundle loaded with <code>--routing-profiles</code>. The Rust <code>llm-routing</code>
-profile loaded by <code>switchyard serve --config</code> does not yet expose
-session-affinity fields.</p>
-</div>
+<p>Switchyard does not start or manage the model server; it only sends requests to
+the configured endpoint.</p>
+<h2 id="run-a-deployment">Run a deployment<a class="headerlink" href="#run-a-deployment" title="Permanent link">&para;</a></h2>
+<p>After installing the Rust server, as described in
+<a href="../../operations/local_evaluation/#install-the-server">Local Evaluation</a>, export the provider
+credential, validate the configuration, and start the binary:</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="nb">export</span><span class="w"> </span><span class="nv">OPENROUTER_API_KEY</span><span class="o">=</span><span class="s2">&quot;your-openrouter-key&quot;</span><span class="w">  </span><span class="c1"># pragma: allowlist secret</span>
+</span><span id="__span-4-2"><a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>switchyard-server<span class="w"> </span>--config<span class="w"> </span>routes.toml<span class="w"> </span>--dry-run
+</span><span id="__span-4-3"><a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a>switchyard-server<span class="w"> </span>--config<span class="w"> </span>routes.toml<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-4-4"><a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a><span class="w">  </span>--host<span class="w"> </span><span class="m">127</span>.0.0.1<span class="w"> </span>--port<span class="w"> </span><span class="m">4000</span>
+</span></code></pre></div>
+<p>Send a request using a route ID:</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>curl<span class="w"> </span>http://localhost:4000/v1/chat/completions<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="w">  </span>-H<span class="w"> </span><span class="s2">&quot;Content-Type: application/json&quot;</span><span class="w"> </span><span class="se">\</span>
+</span><span id="__span-5-3"><a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="w">  </span>-d<span class="w"> </span><span class="s1">&#39;{&quot;model&quot;:&quot;smart&quot;,&quot;messages&quot;:[{&quot;role&quot;:&quot;user&quot;,&quot;content&quot;:&quot;hello&quot;}]}&#39;</span>
+</span></code></pre></div>
+<p>For the complete TOML schema and every route option, refer to the
+<a href="../../reference/toml_schema/">TOML Schema</a>.</p>
 
 
 
@@ -1382,7 +3289,7 @@ session-affinity fields.</p>
     
       
       
-      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.top", "navigation.sections", "search.suggest", "search.highlight", "content.code.copy", "toc.follow"], "search": "../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.top", "navigation.sections", "navigation.indexes", "search.suggest", "search.highlight", "content.code.copy", "toc.follow"], "search": "../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
     
     
       <script src="../../assets/javascripts/bundle.79ae519e.min.js"></script>
