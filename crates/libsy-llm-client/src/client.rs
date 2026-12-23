@@ -1051,13 +1051,7 @@ fn first_event_overflow(
     backend: &Backend,
 ) -> Option<String> {
     let event = first.as_ref().ok()?;
-    if event
-        .preservation()
-        .and_then(|preserved| preserved.raw().get("error").or(Some(preserved.raw())))
-        .and_then(|err| err.get("code"))
-        .and_then(Value::as_str)
-        == Some("content_policy_violation")
-    {
+    if event.is_content_policy_violation() {
         return None;
     }
     event.normalized().iter().find_map(|chunk| match chunk {
@@ -1722,7 +1716,7 @@ fn redact_json_value(value: &mut Value, secrets: &[&str]) -> bool {
         Value::String(text) => replace_secrets(text, secrets),
         Value::Number(num) => {
             let rendered = num.to_string();
-            if secrets.contains(&rendered.as_str()) {
+            if rendered.len() >= 4 && secrets.contains(&rendered.as_str()) {
                 *value = Value::String("[REDACTED]".to_string());
                 return true;
             }
