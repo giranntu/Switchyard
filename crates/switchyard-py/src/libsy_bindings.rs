@@ -1168,7 +1168,15 @@ impl PyConfiguredAlgorithm {
         task_id: Option<String>,
         state: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<PyRunStream> {
-        let headers = headers.map(from_python).transpose()?;
+        let mut headers: Option<HashMap<String, String>> = headers.map(from_python).transpose()?;
+        if task_id.is_some()
+            && let Some(ref mut map) = headers
+        {
+            map.retain(|name, _| {
+                !name.eq_ignore_ascii_case("x-task-id")
+                    && !name.eq_ignore_ascii_case("x-switchyard-task-id")
+            });
+        }
         let state = state_from_python(state)?;
         let mut request = request_from_python(request, headers)?;
         if let Some(task_id) = task_id {
